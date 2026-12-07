@@ -27,6 +27,19 @@ class Handler(SceneHandler):
         if not self.allowed_authority(): return self.respond({'error':'Host not allowed'},code=403)
         try:
             if path=='/health': return self.respond({'status':'ok',**identity()})
+            if path == '/v2' or path.startswith('/v2/'):
+                root = VIZ / 'workbench-v2' / 'dist'
+                if path.rstrip('/') in ('/v2', '/v2/replay', '/v2/tasks', '/v2/history'):
+                    target = root / 'index.html'
+                    if not target.is_file():
+                        return self.respond({'detail': 'Build viz/workbench-v2 with pnpm run build'}, code=503)
+                elif path.startswith('/v2/assets/'):
+                    target = (root / path.removeprefix('/v2/')).resolve()
+                    if target.parent != root / 'assets' or not target.is_file() or target.suffix not in ('.css', '.js'):
+                        return self.respond({'detail': 'Asset not found'}, code=404)
+                else:
+                    return self.respond({'detail': 'Page not found'}, code=404)
+                return self.raw(target.read_bytes(), mimetypes.guess_type(target.name)[0] + '; charset=utf-8')
             if path=='/cell':
                 self.send_response(302);self.send_header('Location','/cell/');self.send_header('Content-Length','0');self.end_headers();return
             if path.startswith('/cell/api/'):

@@ -43,14 +43,14 @@ def _default_layout(deployment, members, installed):
 
 def build_scene(
     dataset, deployment=None, *, requests=(), migrations=(), runtime_network=None, routing=None,
-    cell_selection='least_loaded', cell_layouts=None,
+    cell_selection='least_loaded', cell_layouts=None, observations=(), photo_requests=(),
 ):
     from astermind.builder.physical.physical_dataset import load_dataset
     from astermind.builder.catalog import fast_kv_block_size
     from astermind.engine import NetworkSpec, candidate_links
     from astermind.engine.state.physical_dataset import PhysicalAttributes
 
-    prepare_cells = bool(requests or migrations or cell_layouts or deployment is not None)
+    prepare_cells = bool(requests or migrations or cell_layouts or (deployment is not None and not (observations or photo_requests)))
     deployment = SceneDeployment.model_validate(deployment if deployment is not None else {})
     batch = deployment.compute_mode == "fast_mode"
     communication = dict(deployment.communication)
@@ -274,6 +274,8 @@ def build_scene(
         },
         cells=cells,
         requests=list(requests),
+        observations=observations,
+        photo_requests=photo_requests,
         migrations=list(migrations),
         compute_mode=deployment.compute_mode,
         detail_prediction_method=deployment.detail_prediction_method,

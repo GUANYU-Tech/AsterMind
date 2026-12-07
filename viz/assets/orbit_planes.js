@@ -7,7 +7,7 @@ const valid = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite
 
 // Express the other epoch's position in the current epoch's axes before
 // taking the plane normal. An ITRS velocity also needs omega cross r.
-function motionNormal(node, sample, dt) {
+export function motionNormal(node, sample, dt) {
   const r = node.position_itrs_km;
   const velocity = node.velocity_itrs_km_s;
   if (valid(velocity)) {

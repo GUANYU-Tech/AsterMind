@@ -7,7 +7,7 @@ import math
 # These are configuration values, not a copy of ISLSim's implementation.
 DEFAULT_CONFIG = {
     'tx': {'tx_power_w': 5., 'tx_aperture_m': .1, 'wavelength_m': 1.55e-6,
-           'beam_waist_m': .05, 'baud_rate_ghz': 60.,
+           'beam_waist_m': .05, 'baud_rate_ghz': 20.,
            'baud_rate_options_ghz': [20., 30., 40., 50., 60.],
            'wdm_channels': 2, 'fec_overhead': .15,
            'dual_polarization': True, 'wdm_power_mode': 'total_power_fixed',
@@ -46,8 +46,7 @@ def prepare_config(parameters=None):
                            ('rx', ('rx_aperture_m',))):
         for key in keys:
             number(section, key, lower_open=True)
-    # Preserve the existing fixed 60 GBaud default. Explicit None enables
-    # the upstream candidate-rate search without changing existing scenarios.
+    # An explicit None asks the modem to search the configured candidate rates.
     if result['tx']['baud_rate_ghz'] is not None:
         number('tx', 'baud_rate_ghz', lower_open=True)
     rates = result['tx']['baud_rate_options_ghz']

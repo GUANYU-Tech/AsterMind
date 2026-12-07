@@ -47,15 +47,15 @@ def generate(root, payload):
     from runtime_environment import enable_device_native
     upstream = enable_device_native()
     from astermind.builder.scene import build_scene
-    from compute_options import prepare_deployment
     from studio import load, physical_data
-    if set(payload) - {'physical_model_id', 'deployment', 'cell_deployments', 'requests', 'migrations',
+    if set(payload) - {'physical_model_id', 'deployment', 'cell_deployments', 'requests', 'migrations', 'observations',
                        'runtime_network', 'routing', 'cell_selection', 'refresh_workloads'}:
         raise ValueError('生成配置包含未知字段')
     data = physical_data(root, payload['physical_model_id'])
     if not data['ready']:
         raise ValueError('请先生成完整物理数据包')
     arguments = dict(requests=payload.get('requests', ()), migrations=payload.get('migrations', ()),
+                     observations=payload.get('observations', ()),
                      runtime_network=payload.get('runtime_network'), routing=payload.get('routing'),
                      cell_selection=payload.get('cell_selection', 'least_loaded'))
     options = deepcopy(payload.get('deployment', {}))
@@ -66,10 +66,13 @@ def generate(root, payload):
             factors = (document.get('compute_configuration') or {}).get('link_bandwidth_factors')
             if factors:
                 communication['link_bandwidth_factors'] = factors
+    if arguments['observations'] and not (arguments['requests'] or arguments['migrations'] or payload.get('cell_deployments')):
+        return build_scene(data['physical_dataset'], options, **arguments).model_dump(mode='json')
     if 'cell_deployments' in payload:
         return build_cell_deployments(data['physical_dataset'], {**payload, 'deployment': options}, upstream, arguments)
     if options.get('compute_mode') not in ('fast_mode', 'batch_roofline'):
         communication.setdefault('intra_mode', 'IntraSatelliteRoofline')
+    from compute_options import prepare_deployment
     deployment, hardware = prepare_deployment(options, upstream)
     defaults = {key: hardware[key] for key in ('gpu_link_bandwidth_gbps','gpu_link_latency_ns')
                 if key not in deployment.model_fields_set and hardware[key] is not None}

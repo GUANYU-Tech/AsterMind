@@ -59,13 +59,13 @@ test('mixed imported modes remain explicit until the user chooses; invalid choic
   assert.deepEqual(config,before);
 });
 
-test('ISLSim keeps imported optical parameters and defaults to automatic baud selection', () => {
+test('ISLSim defaults to 20 GBaud and preserves fixed and automatic overrides', () => {
   const config = fixture();
   Object.assign(config.fso.tx,{beam_waist_m:.07,baud_rate_options_ghz:[20,40,50]}); delete config.fso.tx.baud_rate_ghz;
   Object.assign(config.fso.channel,{wdm_loss_db:6,pointing_error_rad:.001}); delete config.fso.rx.preamp_gain_db;
   config.fso.tx.tx_power_w = 7;
   applyOpticalDefaults(config,presentation.default_configuration.fso);
-  assert.equal(config.fso.tx.baud_rate_ghz,null);
+  assert.equal(config.fso.tx.baud_rate_ghz,20);
   assert.deepEqual(config.fso.tx.baud_rate_options_ghz,[20,40,50]);
   assert.equal(config.fso.tx.beam_waist_m,.07);
   assert.equal(config.fso.channel.pointing_error_rad,.001);
@@ -77,6 +77,9 @@ test('ISLSim keeps imported optical parameters and defaults to automatic baud se
   config.fso.tx.baud_rate_ghz=40;
   applyOpticalDefaults(config,presentation.default_configuration.fso);
   assert.equal(config.fso.tx.baud_rate_ghz,40);
+  config.fso.tx.baud_rate_ghz=null;
+  applyOpticalDefaults(config,presentation.default_configuration.fso);
+  assert.equal(config.fso.tx.baud_rate_ghz,null);
   assert.equal(visibleField(['fso','tx','baud_rate_options_ghz']),true);
   assert.equal(visibleField(['fso','tx','beam_waist_m']),false);
 });

@@ -93,7 +93,10 @@ class ISLSimAdapterTests(unittest.TestCase):
             self.assertEqual(actual['islsim_latency_ms'], raw.latency_ms)
             self.assertEqual(actual['receiver_model'], 'external_islsim_unmodified')
         self.assertEqual(before, {n: sys.modules.get(n) for n in before})
-        self.assertEqual(p.attributes(1000, 0)['bandwidth_bps'], 400e9)
+        self.assertEqual(p.attributes(1000, 0)['bandwidth_bps'], 272e9)
+        legacy = deepcopy(c)
+        legacy['tx']['baud_rate_ghz'] = 60
+        self.assertEqual(replace(p, islsim_config=legacy).attributes(1000, 0)['bandwidth_bps'], 400e9)
         self.assertEqual(replace(p, bandwidth_bps=250e9).attributes(1000, 0)['bandwidth_bps'], 250e9)
 
     def test_raw_network_defaults_to_islsim_and_explicit_models_opt_out(self):

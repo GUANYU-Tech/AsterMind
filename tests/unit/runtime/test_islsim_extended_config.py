@@ -6,8 +6,9 @@ from astermind.engine.setup.islsim_config import prepare_config
 
 
 class ISLSimExtendedConfigTests(unittest.TestCase):
-    def test_existing_defaults_and_explicit_candidate_search(self):
-        self.assertEqual(prepare_config()['tx']['baud_rate_ghz'], 60.)
+    def test_fixed_default_manual_override_and_explicit_candidate_search(self):
+        self.assertEqual(prepare_config()['tx']['baud_rate_ghz'], 20.)
+        self.assertEqual(prepare_config({'tx': {'baud_rate_ghz': 60.}})['tx']['baud_rate_ghz'], 60.)
         values = {'tx': {'baud_rate_ghz': None, 'baud_rate_options_ghz': [20, 40],
                          'beam_waist_m': .03},
                   'channel': {'wdm_loss_db': 4., 'pointing_error_rad': .000001}}

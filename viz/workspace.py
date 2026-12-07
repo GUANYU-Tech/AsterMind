@@ -49,7 +49,7 @@ def decorate_document(content: bytes, path: str) -> bytes:
     content = content.replace(b'OrbitServe', 'AsterMind 星鉴'.encode())
     if path == '/platform':
         content = content.replace(b'class="studio-shell', b'class="studio-shell portal-shell', 1)
-    current_path = ('/configuration' if path in {'/physical', '/scene'} else
+    current_path = ('/configuration' if path in {'/physical', '/scene','/observation','/photo-batch'} else
                     '/results' if re.match(r'/runs/[^/]+/(result|scene-replay|native-replay|runtime)', path) else
                     '/live' if path.startswith('/live/') else path)
     rows = []

@@ -6,6 +6,7 @@ from pydantic import Field, PrivateAttr, field_validator, model_validator
 from astermind.common.contracts import Contract, ComputeModeConfig, Identifier, Nanoseconds
 from .deployment import Positive, ServingCell
 from .requests import Request, Migration
+from .observation import FixedPhoto, Observation, PhotoRequest, StripObservation
 from .communication import CommPolicy
 from astermind.common.hardware_capabilities import FAST_MODE_HARDWARE, PORTABLE_BATCH_HARDWARE
 
@@ -46,6 +47,8 @@ class SimulationConfig(ComputeModeConfig):
     )
     cells: tuple[ServingCell, ...] = ()
     requests: tuple[Request, ...] = ()
+    observations: tuple[Observation | StripObservation | FixedPhoto, ...] = ()
+    photo_requests: tuple[PhotoRequest, ...] = ()
     migrations: tuple[Migration, ...] = ()
     communication: CommPolicy = Field(default_factory=CommPolicy)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
@@ -150,12 +153,14 @@ class SimulationConfig(ComputeModeConfig):
             raise ValueError("supply physical_dataset or physical_network, not both")
         if self.horizon_ns is None and (self.physical_dataset is not None or self.physical_network is not None):
             raise ValueError("physical scenarios require a finite simulation horizon")
-        for entries in (self.cells, self.requests):
+        for entries in (self.cells, self.requests, (*self.observations, *self.photo_requests)):
             ids = [entry.id for entry in entries]
             if len(ids) != len(set(ids)):
-                raise ValueError("duplicate Cell/request ID")
+                raise ValueError("duplicate Cell, request or observation ID")
         if not self.cells and (self.requests or self.migrations):
             raise ValueError("serving requests and migrations require a serving Cell")
+        if (self.observations or self.photo_requests) and (self.fast_orbital_route_frames or not (self.physical_network or self.physical_dataset)):
+            raise ValueError("observations require an orbital dataset with live attitude and communications")
         if self.compute_mode == "fast_mode":
             if self.migrations:
                 raise ValueError("fast_mode does not support KV migrations")

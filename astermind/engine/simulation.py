@@ -445,6 +445,32 @@ class Simulation:
         from astermind.engine.cell_events import ARRIVAL
 
         started = time.perf_counter()
+        observation_runtime = None
+        photo_plans = {}
+        planning_s = 0.
+        if self.config.observations or self.config.photo_requests:
+            from astermind.engine.observation import ObservationRuntime
+            observation_runtime = ObservationRuntime(self)
+            tasks = list(self.config.observations)
+            if self.config.photo_requests:
+                from astermind.engine.photo_scheduler import plan_photos
+                before = time.perf_counter()
+                allocated, photo_plans = plan_photos(self)
+                planning_s = time.perf_counter() - before
+                observation_runtime.plan_batch(photo_plans, allocated)
+                tasks.extend(allocated)
+                for req in self.config.photo_requests:
+                    decision = photo_plans[req.id]
+                    if decision["status"] == "rejected":
+                        row = observation_runtime.results[req.id] = dict(status="pending", product=None, events=[])
+                        def reject(row=row, decision=decision):
+                            now = float(self.loop.now_s)
+                            row.update(status="rejected", events=[dict(stage="submitted", time_s=now),
+                                dict(stage="rejected", time_s=now, reason=decision["reason"])])
+                        self.loop.schedule(req.submitted_s, 2, req.id + "/rejected", reject, owner_id=req.id)
+            observation_runtime.commands = tasks
+            for task in sorted(tasks, key=lambda item: (item.start_s,item.id)):
+                observation_runtime.schedule(task)
         for request in self.config.requests:
             self.loop.schedule(
                 self.host.now.from_ns(request.arrival_ns),
@@ -462,7 +488,7 @@ class Simulation:
                     f"orbit:{at}",
                     lambda positions=positions: self.positions.update(positions),
                 )
-        if horizon_ns is None and not self.config.migrations:
+        if horizon_ns is None and not self.config.migrations and not observation_runtime:
             self.host.run(stop_when=lambda: self._remaining_requests == 0)
         else:
             self.host.run()
@@ -483,14 +509,21 @@ class Simulation:
                 else (last - first) / (count - 1),
                 e2e_ns=None if state["status"] != "completed" else state["completed_ns"] - state["arrival_ns"],
             )
+        observations = observation_runtime.finish() if observation_runtime else {}
+        if photo_plans:
+            from astermind.engine.photo_audit import audit_photos
+            audit = audit_photos(photo_plans, observations)
         return {
             "schema_version": 2,
             "status": "completed"
             if all(s["status"] == "completed" for s in self.state.values())
+            and all(s["status"] == "received" for s in observations.values())
             and all(m["state"] == "completed" for m in self.migrations.records.values())
             else "completed_with_failures",
             "configuration": self.config.model_dump(),
             "requests": self.state,
+            **({"observations": observations} if observation_runtime else {}),
+            **({"photo_plans": photo_plans, "photo_planning_wall_s": planning_s, "photo_audit": audit} if photo_plans else {}),
             "decisions": self.decisions,
             "request_state_events": self.request_state_events,
             "compute_completions": self.completions,

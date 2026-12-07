@@ -1,0 +1,43 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+import {tr} from './locale'
+import {copy,deviceName,family,members,type Device,type Shell,type Role} from './sceneEditor'
+const p=defineProps<{shells:Shell[];enabled:Record<Role,boolean>;catalog:Record<string,Device>}>()
+const chosen=ref<Role>('remote_sensing'),unit=ref(''),install=ref('camera')
+const shell=computed(()=>p.shells.find(s=>s.kind===chosen.value)!)
+const nodes=computed(()=>members(shell.value))
+watch([chosen,nodes],()=>{if(!nodes.value.includes(unit.value))unit.value=''})
+const devices=computed(()=>shell.value.overrides[unit.value]??shell.value.devices)
+function editUnit(){shell.value.overrides[unit.value]=copy(shell.value.devices)}
+function add(){
+  const item=copy(p.catalog[install.value])
+  const prefix=item.kind.toUpperCase();let index=1
+  while(devices.value.some(d=>d.id===prefix+'-'+index))index++
+  item.id=prefix+'-'+index;devices.value.push(item)
+}
+function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
+  const v=(e.target as HTMLInputElement).value;d[key]=v===''?null:Number(v)
+}
+</script>
+<template><div class="shell-tabs" :aria-label="tr('星座类型','Constellation types')"><button v-for="s in shells" type="button" :aria-pressed="s.kind===chosen" @click="chosen=s.kind">{{family(s.kind)}}{{tr('星座',' constellation')}} <small>{{enabled[s.kind]?s.planes*s.satellites_per_plane:0}}</small></button></div>
+<div class="section-title"><h3>{{family(chosen)}}{{tr('卫星模板',' satellite template')}}</h3>
+<label class="inline-check"><input type="checkbox" v-model="enabled[chosen]">{{tr('纳入场景','Include in scene')}}</label></div>
+<fieldset class="plain editor-stack" :disabled="!enabled[chosen]"><div class="fields orbital">
+<label>{{tr('轨道面数','Orbit planes')}}<input v-model.number="shell.planes" type="number" required min="1"></label>
+<label>{{tr('每面卫星数','Satellites per plane')}}<input v-model.number="shell.satellites_per_plane" type="number" required min="1"></label>
+<label>{{tr('轨道高度（km）','Altitude (km)')}}<input v-model.number="shell.altitude_km" type="number" required min="0.001" step="any"></label>
+<label>{{tr('轨道倾角（°）','Inclination (°)')}}<input v-model.number="shell.inclination_deg" type="number" required min="0" max="180" step="any"></label></div>
+<details><summary>{{tr('轨道相位与升交点','Orbital phase and ascending node')}}</summary><div class="fields orbital">
+<label>{{tr('Walker 相位 F','Walker phase F')}}<input type="number" required min="0" :max="shell.planes-1" v-model.number="shell.walker_phase"></label>
+<label>{{tr('首面升交点赤经（°）','Initial RAAN (°)')}}<input type="number" required step="any" v-model.number="shell.raan0_deg"></label>
+<label>{{tr('初始纬度幅角（°）','Initial argument of latitude (°)')}}<input type="number" required step="any" v-model.number="shell.u0_deg"></label></div></details>
+<div class="section-title"><h3>{{tr('已安装设备','Installed devices')}}</h3><label><select v-model="unit" :aria-label="tr('设备配置范围','Equipment scope')"><option value="">{{tr('整座模板','Constellation template')}}</option><option v-for="id in nodes" :key="id">{{id}}</option></select></label></div>
+<div v-if="unit"><button v-if="!shell.overrides[unit]" type="button" @click="editUnit">{{tr('单独配置此卫星','Customize this satellite')}}</button><button v-else type="button" @click="delete shell.overrides[unit]">{{tr('恢复继承模板','Inherit template again')}}</button></div>
+<fieldset class="plain editor-stack" :disabled="!!unit&&!shell.overrides[unit]">
+<div class="equipment" v-for="(d,i) in devices" :key="i"><strong>{{deviceName(d.kind)}}</strong>
+<label>{{tr('设备编号','Device ID')}}<input v-model.trim="d.id" required></label>
+<label>{{tr('功耗（W）','Power (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
+<label>{{tr('产热（W）','Heat (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.heat_w" @input="watts(d,'heat_w',$event)"></label>
+<button type="button" @click="devices.splice(i,1)" :aria-label="tr('卸下','Remove')+' '+d.id">×</button></div>
+<div class="toolbar"><select v-model="install" :aria-label="tr('可安装设备','Device to install')"><option v-for="(_,k) in catalog" :key="k" :value="k">{{deviceName(String(k))}}</option></select>
+<button type="button" @click="add">＋ {{tr('安装设备','Install device')}}</button></div></fieldset></fieldset></template>

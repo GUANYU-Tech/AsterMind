@@ -1,0 +1,38 @@
+.mission-page {padding-top:clamp(24px,4vh,52px);padding-bottom:48px}
+.mission-page h1 {font-size:clamp(26px,3vw,38px)}
+.mission-page .plain {min-width:0;border:0;padding:0;margin:0}
+.mission-layout {display:grid;grid-template-columns:minmax(190px,.68fr) minmax(0,2fr);gap:18px;align-items:start;margin-top:24px}
+.mission-panel {padding:clamp(16px,2.2vw,32px);display:grid;gap:17px}
+.mission-panel label {display:grid;gap:7px;color:var(--muted);font-size:13px}
+.mission-panel input, .mission-panel select {width:100%;padding:9px 11px;background:#101c25;color:inherit;border:1px solid var(--line);border-radius:5px;font-size:15px}
+.mission-panel .fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px}
+.mission-panel .cta {justify-self:start}
+.scenario-panel h3{margin:0;font-size:16px}
+.editor-stack{display:grid;gap:17px;min-width:0}
+.shell-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.shell-tabs button{padding:11px 4px;background:transparent}.shell-tabs button[aria-pressed=true]{color:var(--mint);background:#213c40;border-color:#588b81}
+.shell-tabs small{font-family:Consolas,monospace;color:var(--muted)}
+.mission-panel .inline-check,.toolbar{display:flex;align-items:center;gap:10px}
+.mission-panel .inline-check input{width:auto;accent-color:var(--mint)}
+.mission-panel .orbital{grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}
+.editor-stack details>summary{color:var(--muted);font-size:14px;cursor:pointer}.editor-stack details>.fields{margin-top:12px}
+.toolbar{align-items:end;flex-wrap:wrap}.toolbar select{width:auto;max-width:100%}
+.equipment{display:grid;grid-template-columns:minmax(90px,1.2fr) minmax(70px,1.3fr) repeat(2,minmax(58px,.7fr)) auto;align-items:end;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.equipment strong,.equipment button{align-self:center}.equipment strong{font-size:14px}
+.outage-row{padding-bottom:14px;border-bottom:1px solid var(--line)}.outage-row>button{margin-top:12px}
+.mission-rail .draft-list button{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;font:inherit}
+.mission-rail .draft-list span{color:var(--muted);font:13px Consolas,monospace}
+@media(max-width:560px){.mission-panel .equipment{grid-template-columns:repeat(2,minmax(0,1fr)) auto}.equipment strong{grid-column:1/-1}.equipment label:first-of-type{grid-column:1/-1}.mission-rail .draft-list{display:grid;grid-template-columns:repeat(2,1fr)}}
+.draft-list {display:grid;gap:4px;max-height:250px;overflow:auto}
+.draft-list button {text-align:left;font-family:Consolas,monospace}
+.draft-list button[aria-pressed=true] {color:var(--mint);border-color:#588b81;background:#213c40}
+.mission-page [role=alert] {margin-top:16px;color:var(--amber)}
+.mission-page [role=status] {margin-top:16px;color:var(--muted)}
+.history-filters {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:22px 0 14px}
+.archive-table {overflow:auto}.archive-table table {border-collapse:collapse;width:100%;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}
+.archive-table th,.archive-table td {padding:14px 16px;border-bottom:1px solid var(--line);white-space:nowrap}
+.archive-table tr:last-child td {border-bottom:0}.archive-table th {color:var(--muted);font-weight:500;font-size:12px}
+.archive-table td code {display:block;margin-top:5px;font-size:12px;color:var(--muted)}
+.archive-table a {color:var(--mint)}.archive-table td time {font-size:13px}
+@media(max-width:680px){.mission-layout{grid-template-columns:1fr}.mission-panel .fields{gap:10px}.mast-inner{gap:10px}.mast nav{gap:8px}}
+@media(max-width:380px){.brand .orbit-icon{display:none}.brand{font-size:15px}.mast-inner{padding-inline:9px}.mission-panel .fields{grid-template-columns:1fr}}

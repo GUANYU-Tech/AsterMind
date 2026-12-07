@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-attitude = ["scipy>=1.10,<2", "bsk==2.12.2+astermind.1"]
+attitude = ["scipy>=1.10,<2", "bsk==2.12.2+astermind.1", "Pillow>=10"]
 
 [tool.setuptools]
 include-package-data = false
@@ -31,7 +31,7 @@ namespaces = false
 "share/astermind/doc" = ["doc/AsterMind-V1-Tech-Report.pdf"]
 
 [tool.setuptools.package-data]
-"viz" = ["*.html", "*.css", "*.js", "assets/attitude*.js", "assets/attitude.css", "assets/laser-settings.js", "assets/earth.jpg",
+"viz" = ["*.html", "*.css", "*.js", "assets/attitude*.js", "assets/attitude.css", "assets/observation*.js", "assets/observation.css", "assets/laser-settings.js", "assets/earth.jpg",
          "assets/globe-models.js", "assets/globe_links.js", "assets/globe_orbits.js", "assets/globe_picking.js",
          "assets/orbit_planes.js", "assets/runtime_frames.js", "assets/device-inventory.js",
          "assets/workspace.css", "assets/starguide.css", "assets/mission.css", "assets/design-system.css",

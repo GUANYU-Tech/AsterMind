@@ -1,0 +1,60 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>遥感过境任务 · AsterMind</title>
+<link rel="stylesheet" href="/assets/observation.css">
+<script type="importmap">{"imports":{"three":"/assets/three.module.js"}}</script>
+</head><body><main class="observation-page">
+<header class="obs-header"><div><a href="/scene">← 实验场景</a><h1>遥感过境任务</h1></div>
+<nav><a class="button" href="/photo-batch?view=100">百请求并发回放</a> <a class="button" id="batchLink" href="/photo-batch">多请求调度</a> <a class="button" href="/attitude">卫星装配与姿态</a></nav></header>
+<div class="obs-layout">
+<section class="obs-main">
+<section class="obs-uplink" id="uplink" aria-labelledby="uplinkTitle" hidden>
+<h2 id="uplinkTitle">用户请求上注路径</h2>
+<ol id="uplinkSteps"></ol>
+</section>
+<div class="obs-view">
+<canvas id="earthView" aria-label="卫星轨迹、相机视场与星地数传"></canvas>
+<button type="button" id="satPin" class="map-label sat" title="查看卫星配置" hidden></button><button type="button" id="computePin" class="map-label compute" title="查看卫星配置" hidden></button><span id="targetPin" class="map-label target" hidden>拍摄目标</span><span id="stationPin" class="map-label station" hidden>上海接收站</span>
+<div class="obs-telemetry"><strong id="stage" aria-live="polite">正在计算轨道</strong><span id="simClock">T + 000.0 s</span><span id="flowReadout" hidden></span></div>
+<button id="resetView" class="reset-view" type="button">复位视角</button>
+<div id="rollIndicator" class="roll-indicator" hidden><div class="roll-scale" aria-hidden="true"><i></i></div><span>侧摆</span> <output id="mapRoll"></output></div>
+<div class="obs-legend"><span class="optical">相机指向</span><span class="nadir-key">对地参考</span><span class="uplink-key" id="uplinkKey" hidden>↑ 指令上注</span><span class="offload-key" id="offloadKey" hidden>⇢ 星间原图</span><span class="radio">↓ 地面下传</span></div></div>
+<div class="obs-play"><button id="playPass" type="button" disabled>播放</button><input type="range" id="passClock" value="0" min="0" max="180" step=".05" aria-label="回放时刻" disabled>
+<select id="speed" aria-label="回放速度"><option>1×</option><option>3×</option><option selected>6×</option><option>12×</option></select><label><input type="checkbox" id="passCoverage" checked> 相机覆盖</label></div>
+<section id="attitudeReadout" class="obs-attitude" hidden><h2>遥感星姿态 · 相对对地坐标系</h2>
+<output id="bodyAngles"></output><span id="bodyPhase"></span><div id="pointingEvents"></div></section>
+<section class="obs-ledger"><h2>任务时间线</h2>
+<form id="lookupForm" class="obs-lookup"><label>任务 ID<input id="lookupId" required placeholder="photo-…" autocomplete="off"></label><button type="submit">查询时间线</button></form>
+<label id="viewLabel" hidden>查看任务<select id="missionView"></select></label>
+<output id="lookupStatus" aria-live="polite"></output><div id="milestones"></div></section></section>
+<aside><form id="missionForm"><h2>过境配置</h2>
+<label>任务类型<select id="missionMode"><option value="pass">目标过境拍摄</option><option value="fixed">定时拍照</option></select></label>
+<label>执行卫星<select id="craft"><option value="">四维遥感示例星</option></select></label>
+<fieldset id="fixedFields" hidden disabled><legend>定时拍照指令</legend>
+<label>拍摄时刻（仿真秒）<input id="captureTime" type="number" required min="0.001" max="180" step="any" value="100"></label>
+<label>图片大小（字节）<input id="imageBytes" type="number" required min="1" max="9007199254740991" step="1" value="10000000"></label>
+<p>相对默认对地姿态，按 Z、Y、X 顺序旋转。</p>
+<div class="obs-angles"><label>偏航（°）<input id="yaw" type="number" required step="any" value="0"></label>
+<label>俯仰（°）<input id="pitch" type="number" required step="any" value="0"></label>
+<label>侧摆（°）<input id="roll" type="number" required step="any" value="15"></label></div>
+<label>原图处理方式<select id="photoProcessing"><option value="raw">原图直传</option><option value="crop">本星裁剪 · 输出 1/5</option><option value="compress">本星压缩 · 输出 1/5</option><option value="remote">跨星处理 · SW-CPU-01 · 输出 1/2</option></select></label>
+<label class="obs-check"><input id="withNext" type="checkbox">安排下一次拍摄</label>
+<fieldset id="nextFields" hidden disabled><legend>第二次拍摄</legend>
+<label>第二次拍摄时刻（秒）<input id="nextTime" type="number" required min="0.001" max="180" step="any" value="112"></label>
+<div class="obs-angles"><label>偏航（°）<input id="nextYaw" type="number" step="any" required value="0"></label><label>俯仰（°）<input id="nextPitch" type="number" step="any" required value="0"></label><label>侧摆（°）<input id="nextRoll" type="number" step="any" required value="25"></label></div>
+<label>第二张图大小（字节）<input id="nextBytes" type="number" required min="1" max="9007199254740991" value="10000000"></label>
+<label>第二张图处理方式<select id="nextProcessing"></select></label></fieldset>
+<small>上海站上注与接收 · 请求于第 0 秒提交</small></fieldset>
+<fieldset id="passFields">
+<div class="obs-coordinates"><label>目标纬度（°）<input id="targetLat" type="number" required min="-90" max="90" step="any" value="30.274"></label>
+<label>目标经度（°）<input id="targetLon" type="number" required min="-180" max="180" step="any" value="120.155"></label></div>
+<label>影像处理<select id="processing"><option value="local">本星 GPU · 2×2 像元合并</option><option value="raw">原图直传</option></select></label>
+<details><summary>姿态序列</summary><p>默认按轨道和目标生成。可导入相对轨道坐标系的四元数序列。</p>
+<input type="file" id="sequenceFile" accept=".json,application/json" aria-label="导入姿态 JSON">
+<div class="obs-file-actions"><button type="button" id="exportSequence" disabled>导出当前序列</button><button type="button" id="clearSequence" hidden>恢复自动指向</button></div></details>
+</fieldset><button class="primary" id="runPass" type="submit">重新预演</button><p id="message" role="status"></p></form>
+<section class="obs-product"><h2>地面接收产品</h2><div class="obs-preview"><span id="imageState">等待拍摄</span><img id="productImage" alt="按拍摄时刻相机视场生成的模拟影像" hidden></div>
+<div class="obs-bytes"><span>下传进度</span><output id="downBytes">—</output></div><progress id="progress" value="0" max="1"></progress>
+<small id="productMeta"></small><a id="downloadImage" class="button" hidden>下载接收影像</a>
+<small id="rasterHint">影像由地球底图按曝光视场投影生成。传输量按 RGB 像元计算。</small></section>
+</aside></div><dialog id="assembly"><div class="obs-bytes"><h2 id="assemblyTitle">装机清单</h2><form method="dialog"><button>关闭</button></form></div><div id="installed"></div></dialog></main><script type="module" src="/assets/observation.js"></script></body></html>

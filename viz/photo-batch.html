@@ -1,0 +1,37 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多请求调度 · AsterMind</title><link rel="stylesheet" href="/assets/photo-batch.css">
+<script type="importmap">{"imports":{"three":"/assets/three.module.js"}}</script>
+</head><body><main class="photo-batch">
+<header class="batch-head"><div><a href="/observation?mode=fixed">← 定时拍照</a><h1 id="batchTitle">多请求调度</h1></div>
+<a class="button" href="/photo-batch?view=100">全球星座 · 百请求回放</a></header>
+<details id="editor" open><summary>请求配置</summary><form id="requests">
+<p>时刻均为场景秒。只填拍摄时刻将定时曝光，填写最晚拍摄时刻可在窗口内排期。姿态按偏航、俯仰、滚转输入，单位为度。</p>
+<datalist id="stationChoices"></datalist>
+<div class="batch-scroll"><table><thead><tr><th>请求编号</th><th>提交 / s</th><th>拍摄 / s</th><th>最晚 / s</th><th>处理方式</th><th>原图 / B</th><th>无目标时姿态 / °</th><th>上注站</th><th>回传站</th><th>目标纬度 / °</th><th>目标经度 / °</th><th></th></tr></thead><tbody id="inputs"></tbody></table></div>
+<div class="batch-actions"><button type="button" id="add">＋ 添加请求</button><button type="submit" class="primary" id="run">调度并执行</button></div></form></details>
+<p id="notice" role="status" aria-live="polite"></p>
+<section id="results" hidden><div class="batch-summary" id="totals"></div>
+<div class="batch-play"><button type="button" id="play">播放</button><select id="rate" aria-label="回放速度"><option value=".1">0.1×</option><option value="1">1×</option><option value="5" selected>5×</option><option value="10">10×</option></select><input type="range" id="clock" min="0" max="180" step="any" aria-label="统一仿真时钟"><output id="time"></output></div>
+<section class="batch-visual" aria-label="全批次可视化">
+<div class="batch-map-card"><header><h2>星座运行</h2><span id="orbitCount"></span><select id="worldView" aria-label="星座视图" hidden><option value="map">全球地图</option><option value="globe">三维地球</option></select></header>
+<div id="orbitView"><canvas id="orbitCanvas" aria-label="全批次卫星轨迹和活动链路"></canvas><div id="orbitLabels"></div></div>
+<div id="orbitTools" hidden><label>卫星 <select id="inspectSat" aria-label="卫星"></select></label><label><input type="checkbox" id="showCoverage"> 相机覆盖</label><button id="closeOrbit" type="button" aria-pressed="false">近看卫星</button><output id="satAngles"></output></div>
+<p class="orbit-key"><span>地面站</span><span>遥感星</span><span>算力星</span><span>黄色标记 拍摄目标</span><span>细线 轨道面</span><span>箭头 传输中</span><span>白色虚线 对地心</span><span>紫色 当前相机视场</span></p>
+<section class="upload-inspect"><header><strong>指令上注</strong><span id="uploadState"></span></header>
+<div id="uploadPath"></div><progress id="uploadBytes" max="1" value="0" aria-label="上注发送字节进度"></progress>
+<div id="uploadTimes"></div><button type="button" id="slowUpload">慢放本条上注</button></section>
+<div id="routeNow" aria-label="此刻传输路径"></div><div id="activeNow"></div><div id="jumpActions" aria-label="跳至实际事件"></div></div>
+<div class="batch-board"><header><h2>请求状态</h2><span id="boardCount"></span></header>
+<div id="stateGrid" aria-label="全部请求的当前状态"></div><div id="phaseLegend" aria-label="状态图例"></div>
+<a id="selectedChip" href="#taskDetail"></a></div>
+</section>
+<section class="batch-waterfall"><header><h2>全部请求时间图</h2><span>横轴为仿真秒，每行一条请求</span></header>
+<div id="waterfallPlot"><canvas id="waterfall" aria-label="点击任一行可同时选中请求并定位时刻"></canvas><i id="plotCursor" aria-hidden="true"></i></div>
+</section>
+<div class="batch-layout"><section class="batch-list"><header><h2>请求队列</h2><label>查找请求 <input type="search" id="search" placeholder="任务编号"></label></header>
+<div class="batch-scroll"><table><thead><tr><th>任务</th><th>遥感星</th><th>处理节点</th><th>当前进度</th></tr></thead><tbody id="queue"></tbody></table></div></section>
+<section id="taskDetail" class="batch-detail" aria-live="polite"><header><h2 id="selected"></h2><a id="globe" hidden>三维回放 ↗</a></header>
+<p id="decision"></p><p id="geography"></p><div class="batch-scroll"><table><thead><tr><th>动作</th><th>计划 / s</th><th>实际 / s</th></tr></thead><tbody id="steps"></tbody></table></div>
+<h3>完整事件序列</h3><ol id="events"></ol></section></div></section></main>
+<script type="module" src="/assets/photo-batch.js"></script></body></html>

@@ -27,7 +27,7 @@
 .scene-layout .fault-window { grid-column:1 / -1; }
 .scene-layout .fault-card details { margin:14px 0 0; }
 .scene-layout .fault-card details[open] > summary { margin-bottom:14px; }
-</style></head><body><main class="scene-layout"><nav><a href="/configuration">← 实验配置</a><a id="physicalLink" href="/physical#cells">返回物理场景</a><span>02 / 实验场景</span></nav><h1>配置实验场景</h1>
+</style></head><body><main class="scene-layout"><nav><a href="/configuration">← 实验配置</a><a id="physicalLink" href="/physical#cells">返回物理场景</a><a href="/observation">遥感过境任务</a><span>02 / 实验场景</span></nav><h1>配置实验场景</h1>
 <div id="legacyNotice" class="notice" hidden>此场景使用旧的 Cell 速率模型。请确认下面的模型、硬件与 TP / PP 部署后生成原生配置。旧文件保持原样，业务请求需在下方重新配置。<a id="legacyDownload" download="legacy-scene.json">下载原配置</a></div>
 <section class="card"><div class="fields"><label>场景名称<input id="name" value="新的实验场景" data-localize-default required maxlength="120"></label><label>物理拓扑数据<select id="dataset" aria-label="完整物理数据"><option value="">选择已完成的数据包</option></select></label></div><p id="datasetStatus" role="status">正在读取物理数据…</p></section>
 <fieldset id="runtimeConfig" disabled><fieldset id="sceneFields">

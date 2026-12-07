@@ -62,6 +62,7 @@ class SceneLinkBudgetsTest(unittest.TestCase):
         spec = self.spec()
         for key in OPTICAL_LINKS:
             self.assertEqual(spec.link_profiles[key].capacity_model, 'islsim')
+            self.assertEqual(spec.link_profiles[key].islsim_config['tx']['baud_rate_ghz'], 20)
             self.assertIsNone(spec.link_profiles[key].islsim_config['rx']['terminal_cap_gbps'])
         recording = spec.to_dict()
         del recording['optical_link_model']

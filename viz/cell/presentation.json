@@ -737,10 +737,10 @@
             "type": "number"
           },
           "baud_rate_ghz": {
-            "default": null,
+            "default": 20,
             "title": "Baud Rate Ghz",
             "anyOf": [
-              {"type": "number", "exclusiveMinimum": 0, "default": 60},
+              {"type": "number", "exclusiveMinimum": 0, "default": 20},
               {"type": "null"}
             ]
           },
@@ -2604,7 +2604,7 @@
         "tx_aperture_m": 0.1,
         "wavelength_m": 0.00000155,
         "beam_waist_m": 0.05,
-        "baud_rate_ghz": null,
+        "baud_rate_ghz": 20,
         "baud_rate_options_ghz": [20, 30, 40, 50, 60],
         "wdm_channels": 2,
         "fec_overhead": 0.15,

@@ -1,0 +1,165 @@
+import unittest
+from copy import deepcopy
+
+from viz.photo_batch import run_batch
+
+
+def request(identity, operation="raw", at=95, **fields):
+    return dict(id=identity, submitted_s=0, capture_s=at, image_bytes=1_000_003,
+                yaw_pitch_roll_deg=[0, 0, 5], ground_station="Shanghai-RX", processing=operation, **fields)
+
+
+class GlobalPhotoTest(unittest.TestCase):
+    def test_only_pre_maneuver_uploads_share_a_projection(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from astermind.engine.observation import ObservationRuntime
+        runtime = ObservationRuntime(SimpleNamespace(loop=Mock(), config=SimpleNamespace(
+            observations=(), requests=(), migrations=())))
+        commands = [SimpleNamespace(id=i, submitted_s=0) for i in ("a", "b", "late")]
+        plans = {c.id: dict(attitude={"slew_start_s": motion}, stages={"uplink": {"end_s": end}})
+                 for c, motion, end in zip(commands, (10, 12, 40), (2, 3, 20))}
+        runtime.project_pointing = Mock()
+        runtime.plan_batch(plans, commands)
+        self.assertEqual(runtime.pending_projection, {"a", "b"})
+        runtime.pointing_changed("a", {"a": plans["a"]["attitude"]})
+        runtime.project_pointing.assert_not_called()
+        runtime.pointing_changed("b", {"b": plans["b"]["attitude"]})
+        runtime.project_pointing.assert_called_once()
+        runtime.pointing_changed("late", {"late": plans["late"]["attitude"]})
+        self.assertEqual(runtime.project_pointing.call_count, 2)
+
+    def test_global_workload_has_distinct_sources_targets_and_receivers(self):
+        from viz.global_photo import demo_requests, scenario
+        cfg = scenario()
+        sites = {s["ingress_id"] for s in cfg["ground_ingresses"]}
+        requests = demo_requests()
+        self.assertTrue(100 <= len(sites) <= 200)
+        self.assertEqual(sum(n["role"] == "communication" for n in cfg["network"]["nodes"]), 24)
+        self.assertEqual(len(requests), 100)
+        self.assertEqual(len({(r["target"]["lat_deg"], r["target"]["lon_deg"]) for r in requests}), 100)
+        self.assertEqual({r["submitted_s"] for r in requests}, {0})
+        self.assertLessEqual({r["uplink_station"] for r in requests}, sites)
+        self.assertGreater(len({r["uplink_station"] for r in requests}), 1)
+        self.assertTrue(any(r["uplink_station"] != r["ground_station"] for r in requests))
+
+    def test_actual_attitude_must_point_camera_at_visible_target(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from scipy.spatial.transform import Rotation
+        from astermind.builder.config.observation import GroundTarget
+        from astermind.builder.config.platform import OpticalCamera
+        from astermind.engine.photo_target import observed_target, target_angles
+        sat = "EO"
+        p = np.array([6928.137, 0, 0])
+        orbital = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
+        camera = OpticalCamera(id="cam", mount=dict(axis=[0, 0, 1], position_m=[0, 0, .6]), half_fov_deg=1)
+        body = orbital
+        model = SimpleNamespace(orbits={sat: lambda t: p}, orbit_basis=lambda n, t: orbital,
+                                pose=lambda n, t: (p, body), platforms={sat: SimpleNamespace(body_radius_m=.5)})
+        target = GroundTarget(name="off-nadir", lat_deg=0, lon_deg=1)
+        self.assertFalse(observed_target(model, sat, camera, target, 0)[0])
+        angles = target_angles(model, sat, camera, target, 0)
+        body = orbital @ Rotation.from_euler("ZYX", angles, degrees=True).as_matrix()
+        usable, recorded = observed_target(model, sat, camera, target, 0)
+        self.assertTrue(usable)
+        self.assertLess(recorded["pointing_error_deg"], 1e-4)
+        self.assertIsNone(target_angles(model, sat, camera, target.model_copy(update={"lon_deg": 180}), 0))
+
+
+class ConcurrentPhotoTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        reqs = [request("a", "remote"), request("b", "remote"), request("c"),
+                request("d", "compress", latest_capture_s=108), request("e", "raw", 125),
+                request("f", "raw", 1), request("g", "remote", 132, compute_candidates=["missing"]),
+                dict(request("h", at=125.5), yaw_pitch_roll_deg=[0, 0, 75])]
+        cls.summary, _ = run_batch(dict(requests=reqs))
+        cls.rows = {m["request"]["id"]: m for m in cls.summary["missions"]}
+
+    def test_collision_and_alternate_window(self):
+        rows = self.rows
+        for name in "abde":
+            self.assertEqual(rows[name]["observation"]["status"], "received", rows[name])
+        self.assertNotEqual(rows["a"]["plan"]["command"]["satellite"], rows["b"]["plan"]["command"]["satellite"])
+        self.assertEqual(rows["c"]["plan"]["reason"], "attitude_conflict")
+        self.assertEqual(rows["c"]["plan"]["blocking_tasks"], ["a", "b"])
+        self.assertEqual([e["stage"] for e in rows["c"]["observation"]["events"]], ["submitted", "rejected"])
+        self.assertTrue(95 < rows["d"]["plan"]["command"]["capture_s"] <= 108)
+        self.assertEqual(rows["f"]["plan"]["reason"], "uplink_late")
+        self.assertEqual(rows["g"]["plan"]["reason"], "no_compute_satellite")
+        self.assertEqual(rows["h"]["plan"]["reason"], "attitude_conflict")
+        self.assertTrue(rows["h"]["plan"]["blocking_tasks"])
+
+    def test_actual_resource_exclusion_and_delivery(self):
+        self.assertEqual(self.summary["audit"], [])
+        processors, cameras = {}, set()
+        for m in self.rows.values():
+            obs = m["observation"]
+            if obs["status"] != "received":
+                self.assertIsNone(obs["product"])
+                continue
+            task = m["plan"]["command"]
+            times = {e["stage"]: e["time_s"] for e in obs["events"]}
+            sequence = ["submitted", "uplink", "uplink_received", "slewing", "settling", "captured"]
+            self.assertEqual(times["captured"], task["capture_s"])
+            exposure = task["satellite"], times["captured"]
+            self.assertNotIn(exposure, cameras)
+            cameras.add(exposure)
+            if task["processing"] == "remote":
+                sequence += ["offload", "input_received"]
+                self.assertAlmostEqual(sum(s["bytes"] for s in obs["offload_segments"]), task["image_bytes"])
+            if task["processing"] != "raw":
+                sequence += ["processing", "processed"]
+                event = next(e for e in obs["events"] if e["stage"] == "processing")
+                processors.setdefault((event["satellite"], event["device"]), []).append(
+                    (times["processing"], times["processed"]))
+            sequence += ["downlink", "received"]
+            actual = [times[stage] for stage in sequence]
+            self.assertEqual(actual, sorted(actual))
+            divisor = {"raw": 1, "compress": 5, "remote": 2}[task["processing"]]
+            self.assertAlmostEqual(sum(s["bytes"] for s in obs["downlink_segments"]),
+                                   (task["image_bytes"] + divisor - 1) // divisor)
+        for slots in processors.values():
+            slots.sort()
+            self.assertTrue(all(first[1] <= second[0] for first, second in zip(slots, slots[1:])))
+
+    def test_audit_detects_early_processing(self):
+        from astermind.engine.photo_audit import audit_photos
+        item = deepcopy(self.rows["a"])
+        next(e for e in item["observation"]["events"] if e["stage"] == "processing")["time_s"] = 0
+        issues = audit_photos({"a": item["plan"]}, {"a": item["observation"]})
+        self.assertIn(dict(task="a", reason="input_received_must_precede_processing"), issues)
+
+    def test_ground_outage_after_planning(self):
+        fault = dict(target_type="node", target_id="Shanghai-RX", start_s=100, end_s=180)
+        summary, _ = run_batch(dict(requests=[request("before", at=40), request("during", at=130)], faults=[fault]))
+        self.assertEqual(summary["faults"], [fault])
+        self.assertEqual([(e["kind"], e["time_s"], e["target_id"]) for e in summary["fault_events"]],
+                         [("fault_injected", 100, "Shanghai-RX"), ("fault_restored", 180, "Shanghai-RX")])
+        before, during = summary["missions"]
+        self.assertEqual(before["observation"]["status"], "received")
+        self.assertEqual(during["plan"]["status"], "planned")
+        self.assertEqual(during["observation"]["status"], "failed")
+        self.assertIn("captured", {e["stage"] for e in during["observation"]["events"]})
+        self.assertNotIn("received", {e["stage"] for e in during["observation"]["events"]})
+        self.assertEqual(summary["audit"], [])
+
+    def test_link_failure_interrupts_only_the_direct_downlink(self):
+        from viz.photo_batch import fault_links
+        sat, station = "SW-EO-01", "Shanghai-RX"
+        link = next(e["id"] for e in fault_links("local", sat) if e["peer"] == station)
+        start, end = 41.125, 48.375
+        summary, _ = run_batch(dict(requests=[request("relay", at=40)],
+                                    faults=[dict(target_type="link", target_id=link, start_s=start, end_s=end)]))
+        self.assertEqual([e["time_s"] for e in summary["fault_events"]], [start, end])
+        obs = summary["missions"][0]["observation"]
+        attempts = [e for e in obs["events"] if e["stage"] == "downlink"]
+        direct, relayed = attempts
+        self.assertEqual(direct["path"], [sat + "/terminal", station + "/terminal"])
+        self.assertGreater(len(relayed["path"]), 2)
+        self.assertEqual(relayed["time_s"], start)
+        self.assertEqual(max(s["end_s"] for s in obs["downlink_segments"] if s["attempt"] == direct["attempt"]), start)
+        delivery = next(e for e in obs["events"] if e["stage"] == "received")
+        self.assertLess(delivery["time_s"], end)
+        self.assertEqual(delivery["bytes"], 1_000_003)

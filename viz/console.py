@@ -385,6 +385,44 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({"error": "Host not allowed"}, code=403)
         path = urlparse(self.path).path
         try:
+            if path == '/photo-batch/history':
+                from viz.photo_records import mission_catalog
+                return self.respond(mission_catalog())
+            if path == '/photo-batch/editor':
+                from viz.mission_scene import editor_defaults
+                return self.respond(editor_defaults())
+            if path == '/photo-batch/scenarios':
+                from viz import global_photo
+                from viz.observation_lab import DURATION, STATION
+                return self.respond({'local':dict(duration_s=DURATION,stations=[STATION['ingress_id']]),
+                    global_photo.GLOBAL:dict(duration_s=global_photo.SPAN,stations=[s['ingress_id'] for s in global_photo.stations()])})
+            if path == '/photo-batch/fault-links':
+                from viz.photo_batch import fault_links, lookup
+                query = parse_qs(urlparse(self.path).query)
+                scenario = query['scenario'][0]
+                definition = None
+                if scenario == 'custom':
+                    batch = lookup(query['batch'][0])
+                    if not batch:
+                        raise ValueError('未找到已归档的遥感场景')
+                    definition = batch.get('definition')
+                return self.respond(fault_links(scenario, query['node'][0], definition))
+            if path in {'/photo-batch/scene', '/photo-batch/hundred'}:
+                from viz.photo_batch import latest_hundred, replay_scene
+                result = (latest_hundred(global_only=parse_qs(urlparse(self.path).query).get('scenario')==['global']) if path.endswith('/hundred') else
+                          replay_scene(parse_qs(urlparse(self.path).query).get('batch', [''])[0]))
+                return self.respond(result or {'error': '没有找到已保存的批次'}, code=200 if result else 404)
+            if path in {'/photo-batch/result', '/photo-batch/task'}:
+                from viz.photo_batch import lookup, lookup_task
+                query = parse_qs(urlparse(self.path).query)
+                reader = lookup_task if path.endswith('/task') else lookup
+                result = reader(query.get('batch', [''])[0], query.get('task', [None])[0])
+                return self.respond(result or {'error': '未找到批次或可回放的任务'}, code=200 if result else 404)
+            if path == '/observation/task':
+                from viz.photo_records import lookup
+                task_id = parse_qs(urlparse(self.path).query).get('id', [''])[0]
+                result = lookup(task_id)
+                return self.respond(result if result else {'error':'未找到该任务 ID'}, code=200 if result else 404)
             if path == '/assets/AsterMind-V1-Tech-Report.pdf':
                 name = 'AsterMind-V1-Tech-Report.pdf'
                 report = REPOSITORY / 'doc' / name
@@ -454,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
                 match=re.fullmatch(r'(ring4|multi)-(flowsim|ns3)[.]json',name)
                 if not match:raise ValueError('unknown collective dataset')
                 return self.respond(collective_runs.data(*match.groups()))
-            if path in {'/physical', '/scene', '/attitude'}:
+            if path in {'/physical', '/scene', '/attitude', '/observation', '/photo-batch'}:
                 return self.respond(Path(__file__).with_name(path[1:]+'.html').read_bytes(), 'text/html')
             if path == '/live' or (path.startswith('/live/') and len(path.strip('/').split('/')) == 2):
                 return self.respond(Path(__file__).with_name('live.html').read_bytes(), 'text/html')
@@ -468,7 +506,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(STARLINK_RADIO_PROFILES)
             if path == '/islsim-defaults':
                 from astermind.engine import resolve_islsim_config
-                parameters, identity = resolve_islsim_config()
+                from astermind.engine.setup.islsim_config import DEFAULT_CONFIG
+                parameters, identity = resolve_islsim_config({'tx': {'baud_rate_ghz': DEFAULT_CONFIG['tx']['baud_rate_ghz']}})
                 return self.respond({'parameters': parameters, 'source_sha256': identity})
             if path == '/tle-samples':
                 from tle_import import samples
@@ -685,8 +724,26 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError('请求必须是 JSON 对象')
             parts = self.path.strip('/').split('/')
+            if self.path == '/photo-batch/fault-links':
+                from viz.photo_batch import fault_links
+                return self.respond(fault_links("custom", payload["node"], payload["definition"]))
+            if self.path == '/photo-batch/run':
+                from viz.photo_batch import save
+                if payload == {'demo':'global-photo-v1'}:
+                    from viz.photo_batch import global_demo
+                    return self.respond(global_demo())
+                return self.respond(save(payload))
+            if self.path == '/photo-batch/fault-run':
+                from viz.photo_batch import inject
+                return self.respond(inject(payload))
             if self.path == '/attitude/simulate':
                 from viz.attitude_lab import simulate
+                return self.respond(simulate(payload))
+            if self.path == '/observation/simulate':
+                if 'fixed_photo' in payload:
+                    from viz.photo_records import submit
+                    return self.respond(submit(payload))
+                from viz.observation_lab import simulate
                 return self.respond(simulate(payload))
             if self.path == '/collectives/run':
                 import collective_runs
