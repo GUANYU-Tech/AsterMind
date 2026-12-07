@@ -7,6 +7,7 @@ import heapq
 import itertools
 import math
 from copy import copy, deepcopy
+from collections import Counter
 from typing import Any
 
 from astermind.engine.association import select_ground_links
@@ -143,6 +144,17 @@ class NetworkState:
         self.revision = 0
         self.manual_disabled_links = set()
         self.added_edge_ids = set()
+        self.pointing = None
+        platforms = [n.platform for n in spec.nodes if n.platform is not None]
+        if platforms:
+            from .pointing import PointingModel
+            optical_degree = Counter(edge[key] for edge in self.edges if edge['kind'] != 'sgl'
+                                     for key in ('endpoint_a', 'endpoint_b'))
+            self.pointing = PointingModel(trace, platforms, self.ground_positions,
+                                          single_peer_nodes={n for n, degree in optical_degree.items() if degree == 1},
+                                          grid_nodes={edge[key] for edge in self.edges if 'grid_ports' in edge
+                                                      for key in ('endpoint_a', 'endpoint_b')},
+                                          sample_hold=spec.pointing_sampling == "sample_hold")
         from astermind.engine.setup.faults import validate_fault_boundaries
         validate_fault_boundaries(spec, self.environment_times)
         self._compile_pending = _defer_compile and prepared is None
@@ -327,13 +339,17 @@ class NetworkState:
     def _compile(self, from_s=None) -> None:
         """Store only per-link changes; never copy the whole graph per event."""
         compile_start = self.start_s if from_s is None else from_s
+        shared_drives = {} if self.pointing and self.pointing.shared_drives else None
+        if shared_drives is not None and from_s is not None:
+            # Replay observed history to restore the physical angle of each shared head at the boundary.
+            from_s, compile_start = None, self.start_s
         old_frames = getattr(self, 'link_frames', {})
         seed = {}
         if from_s is not None:
             for link_id, history in old_frames.items():
                 i = bisect.bisect_right(self.link_times[link_id], compile_start) - 1
                 if i >= 0 and history[i]['state'] != 'DOWN':
-                    seed[link_id] = {k: history[i][k] for k in ('setup_start_s', 'ready_s')}
+                    seed[link_id] = {k: history[i][k] for k in ('setup_start_s', 'ready_s', 'terminal_pair') if k in history[i]}
         self.events = [dict(e) for e in self.events if e['time_s'] < compile_start]
         self.link_frames = {edge['link_id']: [dict(row) for row in old_frames.get(edge['link_id'], ())
                                             if row['time_s'] < compile_start] for edge in self.edges}
@@ -361,6 +377,8 @@ class NetworkState:
                 low = max(self.start_s, float(window["start_s"]))
                 high = min(self.end_s, float(window["end_s"]))
                 ticks.update((low, high))
+                if self._uses_pointing(edge) and not self.pointing.sample_hold and max(low, compile_start) < high:
+                    ticks.update(self.pointing.changes(edge, max(low, compile_start), high))
                 ticks.update(
                     base_times[
                         bisect.bisect_right(base_times, low) : bisect.bisect_left(
@@ -370,8 +388,8 @@ class NetworkState:
                 )
             changes = []
             for t in sorted(t for t in ticks if compile_start <= t < self.end_s):
-                attr = self._geometry_attributes(edge, t)
-                if not changes or changes[-1]["reason"] != attr["reason"]:
+                attr = self._allocation_attributes(edge, t)
+                if not changes or any(changes[-1].get(k) != attr.get(k) for k in ("reason", "capture", "track")):
                     changes.append({"time_s": t, **attr})
             for i, attr in enumerate(changes):
                 attr["available_until_s"] = (
@@ -409,7 +427,7 @@ class NetworkState:
                     else:
                         eligible.pop(link_id, None)
                 elif kind == 2 or (
-                    link_id in states and states[link_id]["ready_s"] == t
+                    link_id in states and t in (states[link_id]["setup_start_s"], states[link_id]["ready_s"])
                 ):
                     changed.add(link_id)
             # Only currently eligible edges participate in allocation. Refresh
@@ -418,11 +436,14 @@ class NetworkState:
                 for link_id, old in tuple(eligible.items()):
                     attr = {
                         **old,
-                        **self._geometry_attributes(self.edge_by_id[link_id], t),
+                        **self._allocation_attributes(self.edge_by_id[link_id], t),
                     }
                     eligible[link_id] = latest[link_id] = attr
             for link_id in list(states):
-                if link_id not in eligible:
+                pair = states[link_id].get("terminal_pair")
+                allowed = eligible.get(link_id, {})
+                phase = "track" if states[link_id]["ready_s"] < t else "capture"
+                if link_id not in eligible or (pair and tuple(pair) not in allowed.get(phase, ())):
                     states.pop(link_id)
                     changed.add(link_id)
             previous_dynamic = {}
@@ -431,11 +452,14 @@ class NetworkState:
                                     if latest[k]['kind'] in {'sgl','cross_layer'}}
             retained_sgl = [latest[k] for k in states if latest[k]['kind'] == 'sgl']
             selected_sgl = select_ground_links(
-                self, [e for k,e in eligible.items() if e['kind'] == 'sgl' and k not in states],
+                self, [e for k,e in eligible.items() if e['kind'] == 'sgl' and k not in states
+                       and (e.get('capture', True) or k in previous_dynamic)],
                 t, retained=retained_sgl)
             used = {}
+            busy = set()
             for link_id in states:
                 edge = latest[link_id]
+                busy.update(self._device_keys(edge, states[link_id].get("terminal_pair", ())))
                 for node in (edge["endpoint_a"], edge["endpoint_b"]):
                     pool = self._terminal_pool(node, edge["kind"])
                     used[node, pool] = used.get((node, pool), 0) + 1
@@ -459,13 +483,32 @@ class NetworkState:
                         changed.add(link_id)
                     continue
                 old = previous_dynamic.get(link_id)
+                selected_pair = None
+                if "capture" in edge:
+                    previous = tuple(old["terminal_pair"]) if old else None
+                    phase = "track" if old and old["ready_s"] < t else "capture"
+                    if previous in edge[phase] and not busy.intersection(self._device_keys(edge, previous)):
+                        selected_pair = previous
+                    else:
+                        old = None
+                        selected_pair = next((p for p in edge["capture"]
+                                              if not busy.intersection(self._device_keys(edge, p))), None)
+                    if selected_pair is None:
+                        continue
+                    busy.update(self._device_keys(edge, selected_pair))
                 profile = self.spec.link_profiles[edge.get("profile_id", edge["kind"])]
+                capture_start = t
+                if shared_drives is not None and selected_pair and old is None and edge["kind"] != "sgl":
+                    capture_start = self.pointing.acquire_shared_heads(edge, selected_pair, t, shared_drives)
                 states[link_id] = old or {
-                    "setup_start_s": t,
-                    "ready_s": t + profile.setup_time_s,
+                    "setup_start_s": capture_start,
+                    "ready_s": capture_start + profile.setup_time_s,
+                    **({"terminal_pair": selected_pair} if selected_pair else {}),
                 }
                 if old is None:
                     changed.add(link_id)
+                    if t < capture_start < self.end_s:
+                        heapq.heappush(queue, (capture_start, 1, link_id, None))
                     if t < states[link_id]["ready_s"] < self.end_s:
                         heapq.heappush(queue, (states[link_id]['ready_s'], 1, link_id, None))
                 for n, pool in endpoints:
@@ -477,13 +520,19 @@ class NetworkState:
                     self.allocation_checks["max_pool_usage"][name] = max(
                         used[key], self.allocation_checks["max_pool_usage"].get(name, 0)
                     )
+            if shared_drives:
+                for key, command in shared_drives.items():
+                    if key not in busy and callable(command):
+                        shared_drives[key] = command(t)
             changed.update(k for k in previous_dynamic if k not in states)
             for link_id in changed:
                 attr = {
                     **latest[link_id],
-                    **self._geometry_attributes(self.edge_by_id[link_id], t),
+                    **self._allocation_attributes(self.edge_by_id[link_id], t),
                 }
                 state = states.get(link_id)
+                capture = attr.pop("capture", None)
+                attr.pop("track", None)
                 record = {
                     **attr,
                     **(state or {}),
@@ -495,14 +544,15 @@ class NetworkState:
                     else "DOWN",
                     "reason": attr["reason"]
                     if attr["reason"] is not None
+                    else "slewing" if state and t < state["setup_start_s"]
                     else None
                     if state
-                    else "terminal_unavailable",
+                    else "outside_capture_cone" if capture == () else "terminal_unavailable",
                 }
                 history = self.link_frames[link_id]
                 prior = history[-1] if history else {}
                 def signature(edge):
-                    return (edge.get('state'), edge.get('reason'), edge.get('setup_start_s'))
+                    return (edge.get('state'), edge.get('reason'), edge.get('setup_start_s'), edge.get('terminal_pair'))
                 if signature(record) != signature(prior):
                     self.events.append(
                         {
@@ -515,7 +565,7 @@ class NetworkState:
                                 "setup_start_s",
                                 "ready_s",
                             )
-                        }
+                        } | ({"terminal_pair": state["terminal_pair"]} if state and "terminal_pair" in state else {})
                     )
                 if history and history[-1]["time_s"] == t:
                     history[-1] = record
@@ -542,6 +592,20 @@ class NetworkState:
         }
         ordered = sorted(all_times)
         self.frames = [{"time_s": a, "end_s": b} for a, b in itertools.pairwise(ordered)]
+
+    @staticmethod
+    def _device_keys(edge, pair):
+        return [(edge[key], dev) for key, dev in zip(("endpoint_a", "endpoint_b"), pair) if dev is not None]
+
+    def _uses_pointing(self, edge):
+        return self.pointing and (edge["endpoint_a"] in self.pointing.platforms or edge["endpoint_b"] in self.pointing.platforms)
+
+    def _allocation_attributes(self, edge, t):
+        attr = self._geometry_attributes(edge, t)
+        if attr["reason"] is None and self._uses_pointing(edge):
+            capture, track, reason = self.pointing.options(edge, t)
+            return {**attr, "capture": capture, "track": track, "reason": None if track else reason}
+        return attr
 
     def _geometry_attributes(self, edge, time_s):
         if self.physical_attributes is not None and edge['link_id'] not in self.added_edge_ids:
@@ -737,8 +801,8 @@ class NetworkState:
             raise NetworkUnavailable("link_time_uncovered")
         record = self.link_frames[link_id][i]
         result = {**record, **self._geometry_attributes(edge, time_s)}
-        if result['state'] == 'DOWN' and result['reason'] is None:
-            result['reason'] = record['reason']
+        if result['reason'] is None:
+            result['reason'] = record.get('reason')
         if self.faulted(edge, time_s):
             result.update(state="DOWN", reason="injected_fault")
         return result

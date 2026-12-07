@@ -2,6 +2,7 @@
 from importlib import import_module
 
 _EXPORTS = {'Parallelism': 'deployment', 'Placement': 'deployment', 'ServingCell': 'deployment', 'Positive': 'deployment', 'Request': 'requests', 'Migration': 'requests', 'CellLinkAddition': 'scenario', 'SimulationConfig': 'scenario', 'CommPolicy': 'communication'}
+_EXPORTS.update(Device='platform', GPU='platform', Satellite='platform', NetworkEndpoint='resources')
 __all__ = list(_EXPORTS)
 
 def __getattr__(name):

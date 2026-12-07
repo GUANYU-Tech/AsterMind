@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>卫星装配与姿态 · AsterMind</title>
+<link rel="stylesheet" href="/assets/attitude.css">
+<script type="importmap">{"imports":{"three":"/assets/three.module.js"}}</script>
+</head><body><main class="attitude-page" id="main-content">
+<header class="lab-heading"><h1>卫星装配与姿态</h1><div class="actions"><button id="run" class="primary">运行轨道预演</button></div></header>
+<div class="lab-layout">
+<aside class="lab-editor">
+<section><h2>卫星实例</h2>
+<div class="lab-row"><select id="sat" aria-label="当前卫星"></select><button id="create">新建</button><button id="remove">移除</button></div>
+<div class="fields"><label>实例 ID<input id="name" maxlength="40"></label><label>平台类型<select id="kind"></select></label><label>相位 °<input id="phase" type="number" step="any"></label><label>球形星体半径 m<input id="radius" type="number" step="any" min="0"></label></div>
+<p class="caption">星体指向：对地心</p></section>
+<section><h2>已装设备</h2><div class="lab-row"><select id="device" aria-label="当前设备"></select><button id="unmount">卸下</button></div><div id="mountFields"></div>
+<label id="gpuModelField" hidden>GPU 型号<select id="gpuModel"></select></label>
+<details id="laserSettings" hidden><summary>激光指向与跟踪</summary><div id="laserFields"></div></details>
+<details id="cameraSettings" hidden><summary>相机视场与指向</summary><div id="cameraFields"></div></details>
+<div class="fields" id="deviceRatings"><label>功耗（W）<input id="power" type="number" min="0" step="any" placeholder="未填写"></label><label>产热（W）<input id="heat" type="number" min="0" step="any" placeholder="未填写"></label></div>
+<div class="lab-row install"><select id="equipment" aria-label="选择待装设备"></select><button id="install">安装</button></div></section>
+<section><h2>预演参数</h2><div class="fields"><label>高度 km<input id="alt" type="number" min="200" max="2000" value="550"></label><label>倾角 °<input id="inc" type="number" min="0" max="180" value="53"></label><label>时长 s<input id="duration" type="number" min="10" max="600" value="120"></label></div></section>
+</aside>
+<article class="lab-results">
+<section class="orbit-panel"><div class="lab-head"><h2>在轨视图</h2><span class="caption">ITRS · 地固系</span></div>
+<div class="orbit"><canvas id="globe" aria-label="地球、卫星运行轨迹与星体指向"></canvas></div>
+<div class="orbit-caption"><span id="pickHint">点击卫星或名称查看配置</span><button id="openConfig" disabled>查看卫星配置</button></div>
+<div class="key"><span>星体轴</span> <b>X</b> <b>Y</b> <b>Z</b>　<i></i><span>设备视轴</span>　<span>轴长放大显示</span>　<span>实线：已建链</span>　<span>虚线：捕获中</span></div>
+<div class="playback"><button id="play" disabled>播放</button><input id="time" type="range" min="0" max="120" value="0" aria-label="回放时刻" disabled><output id="clock">0 s</output></div></section>
+
+<section class="link-panel"><div class="lab-head"><h2>双星建链对照</h2><label class="peer-field">对端<select id="peer"></select></label></div>
+<p id="linkEmpty"></p><div id="linkResult" hidden>
+<div class="pair-heading"><strong id="pairName" translate="no"></strong><span id="runSpan"></span></div>
+<p id="verdict"></p>
+<table class="link-table"><thead><tr><th scope="col">约束模型</th><th scope="col">回放时刻状态</th><th scope="col">累计连通</th><th scope="col">断链次数</th></tr></thead><tbody>
+<tr><th scope="row">仅轨道几何</th><td id="baseline"></td><td id="baseUp"></td><td id="baseLoss"></td></tr>
+<tr><th scope="row">含姿态与终端</th><td id="actual"></td><td id="actualUp"></td><td id="actualLoss"></td></tr></tbody></table>
+<div class="timeline" role="group" aria-label="链路状态时间线">
+<div class="timeline-row"><span>仅轨道几何</span><div class="track" id="baseTrack"></div></div>
+<div class="timeline-row"><span>含姿态与终端</span><div class="track" id="actualTrack"></div></div>
+<div class="timeline-scale"><span>0 s</span><span id="trackEnd"></span></div></div>
+<div class="state-key"><span class="up">已建链</span><span class="setting_up">捕获中</span><span class="down">不可用</span></div>
+<p id="detail"></p>
+<div id="alignment" hidden><h3 id="alignmentTitle"></h3><table aria-labelledby="alignmentTitle"><thead><tr><th>终端</th><th title="方位 / 俯仰">光头指向</th><th title="方位 / 俯仰">指向范围</th><th>跟踪约束</th></tr></thead><tbody id="angles"></tbody></table></div>
+<details id="events"><summary>终端链路事件</summary><table><thead><tr><th>时刻</th><th>状态</th><th>原因或终端对</th></tr></thead><tbody id="history"></tbody></table></details>
+</div></section><p id="message" role="status"></p>
+</article></div>
+<dialog id="satConfig" aria-labelledby="configTitle">
+<header class="lab-head"><h2 id="configTitle">卫星配置</h2><form method="dialog"><button autofocus>关闭</button></form></header>
+<label class="config-picker">查看卫星<select id="inspectSat"></select></label>
+<dl id="configValues"></dl><h3>已装设备</h3><div id="inventory"></div>
+<details id="mountDetails"><summary>设备安装几何</summary><div id="mountReadout"></div></details>
+</dialog>
+</main><script src="/assets/attitude.js" type="module"></script></body></html>

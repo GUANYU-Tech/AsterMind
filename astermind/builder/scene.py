@@ -20,8 +20,29 @@ class CellLayout:
     serving_cell: ServingCell | None = None
 
 
+def _default_layout(deployment, members, installed):
+    counts = dict.fromkeys(members, deployment.gpus_per_satellite)
+    models = set()
+    for owner in members:
+        if owner not in installed:
+            continue
+        if "gpus_per_satellite" not in deployment.model_fields_set:
+            counts[owner] = len(installed[owner])
+        models.update(d["hardware_id"] for d in installed[owner] if d.get("hardware_id"))
+    if len(models) > 1:
+        raise ValueError("one serving Cell requires a common GPU hardware profile")
+    if models and "hardware" not in deployment.model_fields_set:
+        from astermind.builder.catalog import HARDWARE
+
+        model = deployment.hardware_id if "hardware_id" in deployment.model_fields_set else next(iter(models))
+        if model not in HARDWARE:
+            raise ValueError(f"provide an explicit hardware profile for {model}")
+        deployment = deployment.model_copy(update={"hardware_id": model, "hardware": f"configs/hardware/{model}.yaml"})
+    return CellLayout(deployment, counts)
+
+
 def build_scene(
-    dataset, deployment, *, requests=(), migrations=(), runtime_network=None, routing=None,
+    dataset, deployment=None, *, requests=(), migrations=(), runtime_network=None, routing=None,
     cell_selection='least_loaded', cell_layouts=None,
 ):
     from astermind.builder.physical.physical_dataset import load_dataset
@@ -29,7 +50,8 @@ def build_scene(
     from astermind.engine import NetworkSpec, candidate_links
     from astermind.engine.state.physical_dataset import PhysicalAttributes
 
-    deployment = SceneDeployment.model_validate(deployment)
+    prepare_cells = bool(requests or migrations or cell_layouts or deployment is not None)
+    deployment = SceneDeployment.model_validate(deployment if deployment is not None else {})
     batch = deployment.compute_mode == "fast_mode"
     communication = dict(deployment.communication)
     if batch:
@@ -41,22 +63,26 @@ def build_scene(
     )
     spec = NetworkSpec.from_value(concrete["network"])
     groups, grounds = defaultdict(list), []
+    installed = {}
     for node in spec.nodes:
-        if node.role == "compute":
+        if node.role == "compute" and prepare_cells:
             groups[node.cell_id or node.node_id].append(node.node_id)
+            if node.platform is not None:
+                installed[node.node_id] = [d for d in node.platform["devices"] if d["kind"] == "gpu"]
         elif node.role == "ground":
             grounds.append(node.node_id)
-    if not groups or not grounds:
+    if (requests or migrations) and (not groups or not grounds):
         raise ValueError("原生场景需要计算 Cell 和地面接入节点")
     overrides = cell_layouts or {}
     if set(overrides) - groups.keys():
         raise ValueError("部署必须选择拓扑中已有的计算 Cell")
     cell_layouts = {
         identity: overrides[identity] if identity in overrides else
-        CellLayout(deployment, dict.fromkeys(members, deployment.gpus_per_satellite))
+        _default_layout(deployment, members, installed)
         for identity, members in groups.items()
     }
     inventories = {}
+    gpu_ids = {}
     for identity, layout in cell_layouts.items():
         options = layout.deployment
         if options.compute_mode != deployment.compute_mode:
@@ -67,6 +93,7 @@ def build_scene(
             raise ValueError(f"Cell {identity} 的每星 GPU 数必须为 1 到 64")
         for owner, count in layout.satellite_gpus.items():
             inventories[owner] = layout, count
+            gpu_ids[owner] = [f"{owner}/gpu{i}" for i in range(count)]
     if batch or overrides:
         hardware = {identity: layout.deployment.hardware_id for identity, layout in cell_layouts.items()}
         if any(value != communication.get("default_hardware_id") for value in hardware.values()):
@@ -109,6 +136,13 @@ def build_scene(
             continue
         layout, gpu_count = inventories[owner]
         options = layout.deployment
+        if owner in installed:
+            mounted = installed[owner]
+            if len(mounted) != gpu_count:
+                raise ValueError(f"{owner}: deployment requests {gpu_count} GPUs, found {len(mounted)} installed")
+            if any(d.get("hardware_id") not in (None, options.hardware_id) for d in mounted):
+                raise ValueError(f"{owner}: installed GPU model differs from Cell {options.hardware_id}")
+            gpu_ids[owner] = [f"{owner}/{d['id']}" for d in mounted]
         limit = layout.su_limit or gpu_count
         group_sizes = layout.scale_up_groups or tuple(min(limit, gpu_count - start) for start in range(0, gpu_count, limit))
         if any(type(n) is not int or n < 1 for n in group_sizes) or sum(group_sizes) != gpu_count:
@@ -129,8 +163,9 @@ def build_scene(
                               source=fabric, target=target, bandwidth_gbps=uplink_bw, latency_ns=uplink_latency))
             gpu_group = []
             for slot in range(offset, offset + size):
-                gpu = f"{owner}/gpu{slot}"
-                devices.append(dict(id=gpu, satellite=owner, kind="gpu"))
+                gpu = gpu_ids[owner][slot]
+                devices.append(dict(id=gpu, satellite=owner, kind="gpu",
+                                    **({"device_id": gpu[len(owner)+1:]} if node.platform is not None else {})))
                 links.append(dict(id=gpu + "/port", source=gpu, target=fabric,
                                   bandwidth_gbps=bw, latency_ns=latency))
                 gpu_group.append(gpu)
@@ -163,9 +198,9 @@ def build_scene(
             cells.append(layout.serving_cell.model_dump(mode='json'))
             continue
         slots = [
-            f"{member}/gpu{slot}"
+            gpu
             for member in sorted(members)
-            for slot in range(layout.satellite_gpus[member])
+            for gpu in gpu_ids[member]
         ]
         workers = options.tp * options.pp * options.dp
         if workers > len(slots):
@@ -218,8 +253,8 @@ def build_scene(
             dict(id=identity, satellites=members)
             for identity, members in groups.items()
         ]
-        + [dict(id="scene-network-resources", satellites=outside)],
-        satellites=[dict(id=n.node_id) for n in spec.nodes],
+        + ([dict(id="scene-network-resources", satellites=outside)] if groups and outside else []),
+        satellites=[n.platform or dict(id=n.node_id) for n in spec.nodes],
         devices=devices,
         links=links,
     )
@@ -232,9 +267,10 @@ def build_scene(
         physical_link_bindings=bindings,
         ground_owners=grounds,
         satellite_roles={
-            n.node_id: "compute" if n.role == "compute" else "communication"
+            n.node_id: ("compute" if n.node_id in inventories else "mixed"
+                        if any(d["kind"] == "gpu" for d in (n.platform or {}).get("devices", ())) else "communication")
             for n in spec.nodes
-            if n.role != "ground" and (n.role != "compute" or n.node_id in inventories)
+            if n.role != "ground"
         },
         cells=cells,
         requests=list(requests),

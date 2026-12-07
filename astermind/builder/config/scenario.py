@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 from typing import Annotated, Literal
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 from astermind.common.contracts import Contract, ComputeModeConfig, Identifier, Nanoseconds
 from .deployment import Positive, ServingCell
 from .requests import Request, Migration
@@ -44,8 +44,8 @@ class SimulationConfig(ComputeModeConfig):
     satellite_roles: dict[Identifier, Literal["compute", "communication", "mixed"]] = (
         Field(default_factory=dict)
     )
-    cells: tuple[ServingCell, ...]
-    requests: tuple[Request, ...]
+    cells: tuple[ServingCell, ...] = ()
+    requests: tuple[Request, ...] = ()
     migrations: tuple[Migration, ...] = ()
     communication: CommPolicy = Field(default_factory=CommPolicy)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
@@ -63,6 +63,12 @@ class SimulationConfig(ComputeModeConfig):
     _context_index: tuple[tuple[Request, ...], dict[tuple[str | None, str], str]] | None = (
         PrivateAttr(default=None)
     )
+
+    @field_validator("physical")
+    @classmethod
+    def include_mounted_endpoints(cls, physical):
+        from .resources import with_device_endpoints
+        return with_device_endpoints(physical)
 
     @property
     def backend(self):
@@ -148,8 +154,8 @@ class SimulationConfig(ComputeModeConfig):
             ids = [entry.id for entry in entries]
             if len(ids) != len(set(ids)):
                 raise ValueError("duplicate Cell/request ID")
-        if not self.cells:
-            raise ValueError("at least one serving Cell required")
+        if not self.cells and (self.requests or self.migrations):
+            raise ValueError("serving requests and migrations require a serving Cell")
         if self.compute_mode == "fast_mode":
             if self.migrations:
                 raise ValueError("fast_mode does not support KV migrations")

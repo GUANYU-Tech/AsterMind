@@ -454,7 +454,7 @@ class Handler(BaseHTTPRequestHandler):
                 match=re.fullmatch(r'(ring4|multi)-(flowsim|ns3)[.]json',name)
                 if not match:raise ValueError('unknown collective dataset')
                 return self.respond(collective_runs.data(*match.groups()))
-            if path in {'/physical', '/scene'}:
+            if path in {'/physical', '/scene', '/attitude'}:
                 return self.respond(Path(__file__).with_name(path[1:]+'.html').read_bytes(), 'text/html')
             if path == '/live' or (path.startswith('/live/') and len(path.strip('/').split('/')) == 2):
                 return self.respond(Path(__file__).with_name('live.html').read_bytes(), 'text/html')
@@ -685,6 +685,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError('请求必须是 JSON 对象')
             parts = self.path.strip('/').split('/')
+            if self.path == '/attitude/simulate':
+                from viz.attitude_lab import simulate
+                return self.respond(simulate(payload))
             if self.path == '/collectives/run':
                 import collective_runs
                 return self.respond(collective_runs.start(payload.get('mode','ring4'), payload.get('backend','flowsim')), code=202)

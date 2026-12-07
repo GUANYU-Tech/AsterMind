@@ -10,7 +10,7 @@ def create_physical_runtime(config, root, metadata, concrete, spec, trace):
         from astermind.engine.state.link_state_store import INDEX_DIRECTORY
         from astermind.engine.setup.faults import random_faults_enabled
 
-        if not (root / INDEX_DIRECTORY).is_dir():
+        if not (root / INDEX_DIRECTORY).is_dir() and not any(n.platform for n in spec.nodes):
             raise ValueError("Fast orbital routing requires the indexed physical dataset")
         if spec.faults or random_faults_enabled(spec.random_faults) or config.additional_cell_links or config.disabled_physical_links:
             raise ValueError("Fast orbital routing requires the original prepared topology")

@@ -1,3 +1,4 @@
+import {installedDevices,renderInventory} from './device-inventory.js';
 import {createOrbitSampleLoader} from './orbit_planes.js';
 import {get} from '/assets/studio_common.js';
 import {loadReplayJson} from '/assets/replay_page_loader.js';
@@ -16,7 +17,7 @@ main.innerHTML=`<div class="recorded-controls" aria-label="场景回放控制">
  <label>回放<select id="recordMode"><option value="smooth">流畅观看</option><option value="inspect">逐时刻检查</option></select></label>
  <label>观看倍速<select id="recordRate"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option></select></label>
  <output id="recordClock">0.000000 s</output><input id="recordSeek" type="range" min="0" max="0" step="any" value="0" aria-label="仿真时间" disabled>
- <span id="recordPosition"></span></div><p id="recordStatus" role="status">正在读取回放…</p><div id="globe"></div><p id="hopInfo"></p><p id="nodeInfo"></p><p id="recordSelection"></p>
+ <span id="recordPosition"></span></div><p id="recordStatus" role="status">正在读取回放…</p><div id="globe"></div><p id="hopInfo"></p><p id="nodeInfo"></p><p id="recordSelection"></p><div id="recordInventory" hidden></div>
  <details class="recorded-log"><summary>通信记录</summary><table><thead><tr><th>时间 / s</th><th>通信状态</th><th>请求 / 对象</th><th>链路</th></tr></thead><tbody id="recordEvents"></tbody></table></details>`;
 const style=document.createElement('link');style.rel='stylesheet';style.href='/assets/recorded_scene.css';document.head.append(style);
 if(main.tagName==='MAIN'){
@@ -28,12 +29,17 @@ let catalog,model,loadOrbitSample,presented,current=0,time=0,running=false,timer
 let exactTime=null;
 let selected={},searchedPaths=[],searchRevision=0;
 const pages=new Map();
-let physical;
+let physical,inputConfig;
 const recent=new Map();
 const allPaths=()=>[...new Map([...pagePaths,...searchedPaths].map(path=>[path.id,path])).values()];
 window.networkReplayState=()=>presented;
 function pause(){running=false;clearTimeout(timer);epoch++;seekVersion++;const end=selectedClock?selectedClock.toSimulation(selectedClock.end):catalog?.end_s;$('recordPlay').textContent=time>=end?'重新播放':'播放回放';if(presented)presented.playback.playing=false}
-function inspect(){const node=presented?.snapshot.nodes.find(n=>n.node_id===selected.nodeId),link=presented?.snapshot.links.find(l=>l.link_id===selected.linkId);$('recordSelection').textContent=node?node.node_id+' '+node.state:link?link.endpoint_a+' ↔ '+link.endpoint_b+' '+link.state:''}
+function inspect(){
+ const node=presented?.snapshot.nodes.find(n=>n.node_id===selected.nodeId),link=presented?.snapshot.links.find(l=>l.link_id===selected.linkId);
+ $('recordSelection').textContent=node?node.node_id+' '+node.state:link?link.endpoint_a+' ↔ '+link.endpoint_b+' '+link.state:'';
+ const inventory=$('recordInventory');inventory.hidden=!node||node.role==='ground';
+ if(!inventory.hidden)renderInventory(inventory,node.node_id,installedDevices(node,inputConfig,model?.network));
+}
 window.inspectNetworkNode=id=>{selected={nodeId:id};window.selectGlobeObject?.(selected);inspect()};
 window.inspectNetworkLink=id=>{selected={linkId:id};window.selectGlobeObject?.(selected);inspect()};
 window.openComputeTopology=id=>{const node=presented?.snapshot.nodes.find(n=>n.cell_id===id);if(node)window.inspectNetworkNode(node.node_id);return true};
@@ -131,6 +137,7 @@ try{
   fetch(base+'native-replay/transmission-recording.json')
  ]);
  model=geometry;
+ get(base+'input').then(value=>{inputConfig=value;inspect()}).catch(()=>{});
  physical=createRecordedFrameLoader(base,model,loadReplayJson);
  loadOrbitSample=createOrbitSampleLoader(base,model);
  if(response.ok)catalog=await response.json();

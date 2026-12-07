@@ -37,7 +37,7 @@ orbit/
 
 根 `pyproject.toml` 固定：
 
-- `sgp4==2.27`
+- python-sgp4 2.27（轨道与 Basilisk 姿态环境共用）
 - `astropy==6.1.3`
 - `astropy-iers-data==0.2026.5.11.1.8.52`
 

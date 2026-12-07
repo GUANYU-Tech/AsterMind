@@ -65,7 +65,7 @@ class Sgp4FrameTransformTests(unittest.TestCase):
                 self.assertAlmostEqual(a, b, delta=1e-12)
 
     @unittest.skipUnless(
-        _has_tested_sgp4(), "requires the frozen python-sgp4 2.27 engine"
+        _has_tested_sgp4(), "requires a supported python-sgp4 engine"
     )
     def test_public_sgp4_to_itrs_pipeline_composes_deterministically(self):
         propagation = propagate_sgp4_teme(
@@ -136,7 +136,7 @@ class Sgp4FrameTransformTests(unittest.TestCase):
         self.assertNotIn(str(second_iers), serialized)
 
     @unittest.skipUnless(
-        _has_tested_sgp4(), "requires the frozen python-sgp4 2.27 engine"
+        _has_tested_sgp4(), "requires a supported python-sgp4 engine"
     )
     def test_default_pinned_data_covers_full_project_2026_pipeline(self):
         propagation = propagate_sgp4_teme(

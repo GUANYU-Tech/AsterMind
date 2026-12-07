@@ -101,6 +101,7 @@ class _Sgp4Api:
     WGS72: Any
     errors: Mapping[int, str]
     check_satrec: Any
+    engine_version: str = SGP4_ENGINE_VERSION
 
 
 def propagate_sgp4_teme(
@@ -188,6 +189,7 @@ def propagate_sgp4_teme(
         element_set_id=bundle.element_set_id,
         simulation_epoch_utc=canonical_epoch,
         samples=tuple(samples),
+        engine_version=api.engine_version,
         algorithm_version=(SGP4_PROPAGATION_ALGORITHM_VERSION + '+fixed-lvlh-v1'
             if any(v is not None for v in offsets.values()) else SGP4_PROPAGATION_ALGORITHM_VERSION),
     )
@@ -198,7 +200,7 @@ def _load_sgp4_api() -> _Sgp4Api:
         installed_version = version("sgp4")
     except PackageNotFoundError as exc:
         raise RuntimeError(
-            "SGP4 propagation requires the optional dependency sgp4==2.27"
+            f"SGP4 propagation requires sgp4=={SGP4_ENGINE_VERSION}"
         ) from exc
     if installed_version != SGP4_ENGINE_VERSION:
         raise RuntimeError(
@@ -210,9 +212,10 @@ def _load_sgp4_api() -> _Sgp4Api:
         from sgp4.conveniences import check_satrec
     except ImportError as exc:
         raise RuntimeError(
-            "SGP4 propagation requires a complete sgp4==2.27 installation"
+            "SGP4 propagation requires a complete python-sgp4 installation"
         ) from exc
-    return _Sgp4Api(Satrec=Satrec, WGS72=WGS72, errors=SGP4_ERRORS, check_satrec=check_satrec)
+    return _Sgp4Api(Satrec=Satrec, WGS72=WGS72, errors=SGP4_ERRORS,
+                    check_satrec=check_satrec, engine_version=installed_version)
 
 
 def _initialize_satellite(api: _Sgp4Api, element: Sgp4SatelliteElements) -> Any:

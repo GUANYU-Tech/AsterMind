@@ -5,8 +5,9 @@ import unittest
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 
-from astermind.builder.orbit import ASTROPY_ENGINE_VERSION, SGP4_ENGINE_VERSION, SGP4_GEOMETRY_SCHEMA, WGS84_SEMI_MAJOR_AXIS_KM, Sgp4EarthFixedResult, Sgp4GroundIngress, Sgp4ItrsSample, Sgp4SunPositionResult, Sgp4SunPositionSample, compute_sgp4_sun_positions_itrs, evaluate_sgp4_geometry, propagate_sgp4_teme, transform_sgp4_teme_to_itrs
+from astermind.builder.orbit import ASTROPY_ENGINE_VERSION, SGP4_GEOMETRY_SCHEMA, WGS84_SEMI_MAJOR_AXIS_KM, Sgp4EarthFixedResult, Sgp4GroundIngress, Sgp4ItrsSample, Sgp4SunPositionResult, Sgp4SunPositionSample, compute_sgp4_sun_positions_itrs, evaluate_sgp4_geometry, propagate_sgp4_teme, transform_sgp4_teme_to_itrs
 
+from tests.unit.orbit.test_sgp4_propagation import _has_tested_sgp4
 from tests.unit.orbit.test_sgp4_elements import _bundle
 
 
@@ -198,7 +199,7 @@ class Sgp4GeometryTests(unittest.TestCase):
             evaluate_sgp4_geometry(incomplete, sun_positions=_sun_positions(incomplete))
 
     @unittest.skipUnless(
-        _has_version("sgp4", SGP4_ENGINE_VERSION)
+        _has_tested_sgp4()
         and _has_version("astropy", ASTROPY_ENGINE_VERSION),
         "requires the frozen SGP4 and Astropy engines",
     )

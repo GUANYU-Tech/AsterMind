@@ -6,8 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from astermind.builder.orbit import ASTROPY_ENGINE_VERSION, ORBIT_TRACE_SCOPE, SGP4_ENGINE_VERSION, SGP4_ORBIT_TRACE_MODEL, WGS84_SEMI_MAJOR_AXIS_KM, Sgp4EarthFixedResult, Sgp4ElementBundle, Sgp4ItrsSample, Sgp4PropagationResult, Sgp4SunPositionResult, Sgp4SunPositionSample, Sgp4TemeSample, evaluate_sgp4_geometry, generate_orbit_trace, load_orbit_trace, write_sgp4_orbit_trace
+from astermind.builder.orbit import ASTROPY_ENGINE_VERSION, ORBIT_TRACE_SCOPE, SGP4_ORBIT_TRACE_MODEL, WGS84_SEMI_MAJOR_AXIS_KM, Sgp4EarthFixedResult, Sgp4ElementBundle, Sgp4ItrsSample, Sgp4PropagationResult, Sgp4SunPositionResult, Sgp4SunPositionSample, Sgp4TemeSample, evaluate_sgp4_geometry, generate_orbit_trace, load_orbit_trace, write_sgp4_orbit_trace
 
+from tests.unit.orbit.test_sgp4_propagation import _has_tested_sgp4
 from tests.unit.orbit.test_sgp4_elements import _bundle
 from tests.unit.orbit.test_sgp4_geometry import _has_version
 
@@ -244,7 +245,7 @@ class Sgp4OrbitTraceTests(unittest.TestCase):
                 )
 
     @unittest.skipUnless(
-        _has_version("sgp4", SGP4_ENGINE_VERSION)
+        _has_tested_sgp4()
         and _has_version("astropy", ASTROPY_ENGINE_VERSION),
         "requires the frozen SGP4 and Astropy engines",
     )

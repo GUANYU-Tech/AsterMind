@@ -16,6 +16,9 @@ dependencies = [
   "pydantic>=2.7,<3",
 ]
 
+[project.optional-dependencies]
+attitude = ["scipy>=1.10,<2", "bsk==2.12.2+astermind.1"]
+
 [tool.setuptools]
 include-package-data = false
 
@@ -28,7 +31,13 @@ namespaces = false
 "share/astermind/doc" = ["doc/AsterMind-V1-Tech-Report.pdf"]
 
 [tool.setuptools.package-data]
-"viz" = ["*.html", "*.css", "*.js", "homepage/dist/*.html", "homepage/dist/*.css",
+"viz" = ["*.html", "*.css", "*.js", "assets/attitude*.js", "assets/attitude.css", "assets/laser-settings.js", "assets/earth.jpg",
+         "assets/globe-models.js", "assets/globe_links.js", "assets/globe_orbits.js", "assets/globe_picking.js",
+         "assets/orbit_planes.js", "assets/runtime_frames.js", "assets/device-inventory.js",
+         "assets/workspace.css", "assets/starguide.css", "assets/mission.css", "assets/design-system.css",
+         "assets/language.css", "assets/language*.js", "assets/navigation.js", "cell/assets/design/orbit-mark.svg", "cell/assets/earth-blue-marble.jpg",
+         "assets/three.module.js", "assets/three.core.js", "assets/OrbitControls.js",
+         "homepage/dist/*.html", "homepage/dist/*.css",
          "homepage/dist/*.js", "homepage/dist/en/*.html", "homepage/dist/assets/*.png", "homepage/dist/assets/*.jpg"]
 "examples.native" = ["*.json", "offline_config/*.json", "offline_config/*.jsonl"]
 "workloads.main_composite_chat" = ["countries.csv", "gateways.json", "profiles/*.csv", "profiles/*.json"]

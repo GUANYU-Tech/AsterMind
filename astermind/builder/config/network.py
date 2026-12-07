@@ -14,8 +14,8 @@ from astermind.common import to_jsonable
 class NetworkNodeSpec:
     node_id: str
     role: str
-    isl_terminals: int = 0
-    sgl_terminals: int = 0
+    isl_terminals: int | None = None
+    sgl_terminals: int | None = None
     plane: int | None = None
     slot: int | None = None
     cell_id: str | None = None
@@ -34,8 +34,20 @@ class NetworkNodeSpec:
     max_user_links: int | None = None
     max_gateway_links: int | None = None
     external_isl_terminals: int | None = None
+    platform: dict | None = None
 
     def __post_init__(self) -> None:
+        devices = ()
+        if self.platform is not None:
+            from .platform import read_platform
+            assembly = read_platform(self.platform)
+            if self.role == "ground" or assembly.id != self.node_id:
+                raise ValueError("platform must belong to its satellite network node")
+            object.__setattr__(self, "platform", assembly.model_dump(mode="json"))
+            devices = assembly.devices
+        for key, kind in (("isl_terminals", "laser"), ("sgl_terminals", "rf")):
+            if getattr(self, key) is None:
+                object.__setattr__(self, key, sum(d.kind == kind for d in devices))
         if self.external_isl_terminals is not None and (
                 self.role != 'compute' or type(self.external_isl_terminals) is not int or self.external_isl_terminals < 0):
             raise ValueError('external_isl_terminals requires a nonnegative integer on a compute satellite')
@@ -248,9 +260,15 @@ class NetworkSpec:
     random_faults: dict[str, Any] = field(default_factory=dict)
 
     optical_link_model: str | None = None
+    # With sample_hold, terminal eligibility changes only at orbit samples.
+    pointing_sampling: str = "continuous"
+    # Additional slot advance when crossing the last-to-first Walker plane seam.
+    seam_slot_offset: int = 0
 
     def __post_init__(self) -> None:
         from astermind.engine.setup.faults import validate_random_faults
+        if self.pointing_sampling not in {"continuous", "sample_hold"}:
+            raise ValueError("pointing_sampling must be continuous or sample_hold")
         if self.fault_timing not in {'boundary', 'continuous'}:
             raise ValueError('fault_timing must be boundary or continuous')
         validate_random_faults(self.random_faults)
@@ -375,6 +393,8 @@ class NetworkSpec:
                 raise ValueError(f"{key} must be boolean")
         if type(self.cross_plane_offset) is not int:
             raise ValueError("cross_plane_offset must be an integer")
+        if type(self.seam_slot_offset) is not int:
+            raise ValueError("seam_slot_offset must be an integer")
         if not set(self.ground_roles) <= {"compute", "communication"}:
             raise ValueError("invalid ground_roles")
         cells: dict[str, list[NetworkNodeSpec]] = {}
@@ -418,8 +438,13 @@ class NetworkSpec:
 
     def to_dict(self) -> dict[str, Any]:
         result = to_jsonable(self)
+        for node in result["nodes"]:
+            if node["platform"] is None:
+                node.pop("platform")
         if self.optical_link_model is None:
             result.pop('optical_link_model', None)
+        if self.pointing_sampling == "continuous":
+            result.pop("pointing_sampling")
         return result
 
 # Preserve public serialization identities across the file-only move.

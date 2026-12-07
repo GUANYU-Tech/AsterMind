@@ -110,6 +110,9 @@ class SnapshotSource(NetworkState):
                 raise ValueError("offline position and link-state traces differ")
             self.trace = SimpleNamespace(time=trace_manifest["time"], trace_id=metadata["trace_id"])
             timeline = {key: metadata[key] for key in ("frames", "events")}
+            if self.physical_attributes.link_store is None and any(n.platform for n in self.spec.nodes):
+                # Small assembly experiments store their complete intervals inline.
+                timeline["link_frames"] = metadata["link_frames"]
             timeline["observed_faults"] = {}
             self.allocation_checks = metadata["allocation_checks"]
         self.edge_by_id = {edge["link_id"]: edge for edge in self.edges}

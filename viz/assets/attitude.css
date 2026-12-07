@@ -1,0 +1,73 @@
+/* Page layout only. Colors, type, controls and navigation come from the studio shell. */
+.attitude-page [hidden] {display:none !important}
+.attitude-page .lab-heading,.attitude-page .lab-head,.attitude-page .orbit-caption,.attitude-page .pair-heading {
+    display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.attitude-page .lab-heading {margin-bottom:20px}
+.attitude-page h1,.attitude-page h2,.attitude-page h3,.attitude-page dl {margin:0}
+.attitude-page h2 {font-size:1.2rem}
+.attitude-page h3 {margin:16px 0 6px}
+.lab-layout {display:grid;grid-template-columns:minmax(240px,.8fr) minmax(0,2fr);gap:18px;align-items:start}
+.lab-editor,.lab-results {min-width:0;display:grid;gap:14px}
+.lab-editor section,.lab-results section {background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:16px;min-width:0}
+.lab-editor h2 {margin-bottom:12px}
+.attitude-page .fields,.attitude-page .triple {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}
+.attitude-page .triple {grid-template-columns:repeat(3,minmax(0,1fr))}
+.attitude-page label {display:grid;gap:4px;color:var(--muted);font-size:.84rem}
+.attitude-page :is(input,select) {min-width:0;width:100%}
+.attitude-page .lab-row {display:flex;gap:6px;align-items:center}
+.attitude-page .lab-row select {flex:1}
+.attitude-page .lab-row button {white-space:nowrap;padding-inline:10px}
+.attitude-page .install {margin-top:14px}
+.attitude-page .caption,.attitude-page .key,.attitude-page .orbit-caption,.attitude-page .timeline-scale {color:var(--muted);font-size:.82rem}
+.attitude-page p.caption {margin:10px 0 0}
+.attitude-page .orbit-panel {padding:0;overflow:hidden}
+.orbit-panel .lab-head,.orbit-panel .orbit-caption,.orbit-panel .key {padding:10px 16px}
+.attitude-page .orbit {position:relative;background:#02050b}
+.orbit canvas {width:100%;height:clamp(290px,31vw,465px);display:block;touch-action:none;cursor:grab}
+.orbit canvas:active {cursor:grabbing}
+.attitude-page .orbit .satellite-label {position:absolute;transform:translate(7px,-105%);min-height:24px;padding:2px 6px;border:1px solid #7896a6;border-radius:4px;background:#0b1422e8;color:#e9f4ff;font:12px/1.4 var(--mono-font);max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attitude-page .orbit .satellite-label:first-of-type {transform:translate(calc(-100% - 7px),-105%)}
+.attitude-page .orbit .satellite-label[aria-pressed=true] {border-color:var(--amber);color:var(--amber)}
+.attitude-page .orbit-caption button {min-height:32px;padding:4px 10px;font-size:.83rem}
+.attitude-page .key {padding-top:0}
+.key b:nth-of-type(1){color:#ff8c72}.key b:nth-of-type(2){color:#73ddab}.key b:nth-of-type(3){color:#78b6ff}
+.key i {display:inline-block;background:#ffce69;width:15px;height:2px;vertical-align:middle;margin-right:5px}
+.attitude-page .playback {display:flex;align-items:center;gap:12px;padding:10px 16px;border-top:1px solid var(--border)}
+.playback input {flex:1}
+.attitude-page output,.attitude-page .track,.attitude-page .pair-heading,.attitude-page td {font-variant-numeric:tabular-nums}
+.attitude-page .peer-field,.attitude-page .config-picker {display:flex;flex-direction:row;align-items:center;gap:8px}
+.attitude-page .peer-field select,.attitude-page .config-picker select {width:auto;min-width:10ch;max-width:min(55vw,18rem);padding-right:36px}
+.pair-heading {margin:14px 0 4px;font-family:var(--mono-font);overflow-wrap:anywhere}
+.pair-heading span {color:var(--muted);font-size:.82rem}
+.attitude-page #verdict {margin:0 0 14px;color:var(--ink)}
+.attitude-page table {width:100%;border-collapse:collapse}
+.attitude-page :is(td,th) {padding:7px 8px;text-align:left;line-height:1.45;font-size:.86rem;overflow-wrap:anywhere}
+.attitude-page .link-table th[scope=row] {font-weight:500;color:var(--ink)}
+.attitude-page .timeline {margin:16px 0 5px}
+.timeline-row,.timeline-scale {display:grid;grid-template-columns:7.4em minmax(0,1fr);align-items:center;gap:9px;font-size:.82rem;margin-top:5px}
+.timeline-scale {margin-left:calc(7.4em + 9px);display:flex;justify-content:space-between;font-family:var(--mono-font)}
+.track {position:relative;display:flex;height:10px;background:var(--panel2);border-radius:3px}
+.track::after {content:'';position:absolute;left:clamp(0px,var(--cursor,0%),calc(100% - 2px));width:2px;top:-3px;bottom:-3px;background:white;box-shadow:0 0 2px black}
+.track .up,.state-key .up::before {background:#71c7a7}
+.track .setting_up,.state-key .setting_up::before {background:repeating-linear-gradient(120deg,#e7b566 0 3px,#9e763a 3px 5px)}
+.track .down,.state-key .down::before {background:#b55f6b}
+.attitude-page .state-key {display:flex;flex-wrap:wrap;gap:14px;color:var(--muted);font-size:.8rem}
+.state-key span::before {content:'';display:inline-block;width:11px;height:7px;margin-right:5px;border-radius:1px}
+.attitude-page .status-up {color:var(--green)}.attitude-page .status-setting_up {color:var(--amber)}.attitude-page .status-down {color:var(--red)}
+.attitude-page #detail,.attitude-page #message {font-size:.84rem;overflow-wrap:anywhere}
+.attitude-page details {margin-top:12px;border-top:1px solid var(--border)}
+.attitude-page #laserSettings summary {padding-block:8px;cursor:pointer}
+#laserFields fieldset {margin:12px 0 0;padding:0;border:0;min-width:0}
+#laserFields legend {color:var(--ink);font-size:.86rem;font-weight:600}
+#laserFields .fields {margin-top:4px}
+.laser-actions {display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.attitude-page #message {margin:0}
+.attitude-page dialog {background:var(--panel);color:var(--ink);border:1px solid #505050;border-radius:12px;width:min(580px,calc(100vw - 26px));max-height:82dvh;overflow:auto;padding:20px;box-shadow:0 16px 60px #000a}
+.attitude-page dialog::backdrop {background:#000a}
+.attitude-page .config-picker {margin:12px 0}
+.attitude-page #configValues {display:grid;grid-template-columns:max-content 1fr;gap:5px 18px}
+#configValues dt {color:var(--muted)}#configValues dd {margin:0;overflow-wrap:anywhere}
+.attitude-page #inventory,.attitude-page #mountReadout {overflow-x:auto}
+@media(max-width:1120px) and (min-width:801px){.lab-layout{grid-template-columns:minmax(210px,.8fr) minmax(0,1.5fr)}.attitude-page .lab-row{flex-wrap:wrap}.attitude-page .lab-row select{flex-basis:100%}}
+@media(max-width:800px){.lab-layout{grid-template-columns:1fr}.lab-results{grid-row:1}.attitude-page .lab-heading{gap:8px}.attitude-page .link-table :is(td,th){padding:5px 3px}.attitude-page .timeline-row{font-size:.75rem}.attitude-page .lab-row{flex-wrap:wrap}}

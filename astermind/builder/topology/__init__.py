@@ -38,8 +38,8 @@ class PhysicalTopology:
                 if sat not in self.satellites or sat in self.satellite_to_cell:
                     raise ValueError(f"unknown or repeated Cell member {sat}")
                 self.satellite_to_cell[sat] = cell.id
-        if set(self.satellite_to_cell) != set(self.satellites):
-            raise ValueError("each satellite must belong to exactly one Cell")
+        for sat in scenario.satellites:
+            self.satellite_to_cell.setdefault(sat.id, None)
         policy = scenario.link_policy
         if (
             policy is not None

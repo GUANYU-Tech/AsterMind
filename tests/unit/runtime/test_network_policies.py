@@ -18,6 +18,14 @@ class SparseTopologyTests(unittest.TestCase):
     def pairs(self, spec):
         return {tuple(sorted((e['endpoint_a'], e['endpoint_b']))): e for e in candidate_links(spec)}
 
+    def test_walker_grid_seam_advances_phase_and_preserves_port_orientation(self):
+        spec = replace(self.grid('grid', zero=True), cross_plane_offset=-1, seam_slot_offset=5)
+        edges = self.pairs(spec)
+        self.assertEqual(edges['c04', 'c30']['grid_ports'], ('left', 'right'))
+        self.assertEqual(edges['c00', 'c15']['grid_ports'], ('right', 'left'))
+        self.assertEqual(edges['c00', 'c05']['grid_ports'], ('aft', 'forward'))
+        self.assertEqual(len(edges), 2 * len(spec.nodes))
+
     def test_baseline_leaves_runs_empty_and_method1_bridges_only_within_orbit(self):
         for topology in ('grid', 'honeycomb'):
             baseline = self.pairs(self.grid(topology))

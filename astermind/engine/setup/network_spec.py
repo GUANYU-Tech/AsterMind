@@ -1,4 +1,5 @@
 """Compatibility imports; network input definitions belong to Builder."""
+from dataclasses import InitVar
 from typing import Any
 from astermind.builder.config.network import (
     NetworkNodeSpec,

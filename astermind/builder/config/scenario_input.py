@@ -290,7 +290,7 @@ def _cell_inputs(data, base):
         others = [
             node["id"] for node in physical["satellites"] if node["id"] not in owners
         ]
-        if others:
+        if others and members:
             if "scene-network-resources" in members:
                 raise ValueError("scene-network-resources is reserved for unassigned physical nodes")
             members["scene-network-resources"] = others
@@ -422,6 +422,9 @@ def parse_time(value):
 
 def lower_scenario(data, base):
     """Resolve input files and emit only fields understood by the native engine."""
+    from .resources import with_device_endpoints
+    data.setdefault("cells", [])
+    data["physical"] = with_device_endpoints(data["physical"])
     time = parse_time(data.pop("time"))
     if set(data) & {"horizon_ns", "physical_dataset"}:
         raise ValueError("use time and the single physical_network input in this schema")

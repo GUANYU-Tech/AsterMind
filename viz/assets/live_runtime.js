@@ -1,3 +1,4 @@
+import {installedDevices,renderInventory} from './device-inventory.js';
 import {get,post} from '/assets/studio_common.js';
 import {acceptsLiveState,requestLiveState,livePlaybackState,shouldAdvanceLive,liveWaitingFeedback,liveAdvancePlan} from '/assets/live_playback_state.js';
 import {eventGroups,eventDescription,renderEventRows} from '/assets/event_view.js';
@@ -18,11 +19,12 @@ const pageOpenedAt=Date.now()/1000;
 let commandPending=false,advanceInFlight=Promise.resolve();
 let pollError=null;
 let nextDisplayAt=0,singleStep=false;
-let nativeConfig=null;
+let nativeConfig=null,inputConfig=null;
+const inventory=document.createElement('div');$('selection').after(inventory);
 const topologyHost=document.createElement('div');$('selection').after(topologyHost);
 const editTopology=document.createElement('a');editTopology.className='button';editTopology.textContent='修改拓扑并另存场景 →';editTopology.hidden=true;topologyHost.after(editTopology);
 const cellTopology=createCellTopology(topologyHost,{command:async value=>{const result=await command(value);if(result?.error)throw Error(result.error);return null},onSatellite:id=>selectNode(id)});
-if(identity)get('/runs/'+encodeURIComponent(identity)+'/input').then(value=>{if([1,'orbitserve.native_cells.v1'].includes(value.schema_version)){nativeConfig=value;setLivePhysicalSource(value.physical_dataset);topology()}}).catch(()=>{});
+if(identity)get('/runs/'+encodeURIComponent(identity)+'/input').then(value=>{inputConfig=value;inspectSelection();if([1,'orbitserve.native_cells.v1'].includes(value.schema_version)){nativeConfig=value;setLivePhysicalSource(value.physical_dataset);topology()}}).catch(()=>{});
 const sourceRun=new URLSearchParams(location.search).get('from_run');
 if(identity&&new URLSearchParams(location.search).has('autostart')){const params=new URLSearchParams(location.search);params.delete('autostart');history.replaceState(null,'',location.pathname+(params.size?'?'+params:''))}
 document.querySelector('main').classList.toggle('has-session',!!identity);
@@ -91,6 +93,8 @@ function inspectSelection(){
  const hint=!active?'实验已结束，仅可查看。':commandPending?'正在执行操作…':!viewingLive()?'提交时返回后端当前时刻并暂停。':playing||state.state==='advancing'?'提交操作时自动暂停。':'选择对象后设置故障或调整连接。';
  const roles={communication:'通信卫星',compute:'计算卫星',ground:'地面站'};
  $('selection').textContent=(node?`${node.node_id}\n${roles[node.role]||node.role}，${node.state}`:link?`${link.endpoint_a} ↔ ${link.endpoint_b}\n${link.state}${link.reason?'，'+link.reason:''}`:'点击节点或链路')+'\n'+hint;
+ inventory.hidden=!node||node.role==='ground';
+ if(!inventory.hidden)renderInventory(inventory,node.node_id,installedDevices(node,inputConfig,window.networkReplayState?.()?.data?.network));
  if(node?.cell_id){const members=new Set(inspection.nodes.filter(n=>n.cell_id===node.cell_id).map(n=>n.node_id)),external=inspection.links.filter(e=>members.has(e.endpoint_a)!==members.has(e.endpoint_b));$('selection').textContent+=`\nCell 对外已连 ${external.filter(e=>e.state==='UP').length}，建链 ${external.filter(e=>e.state==='SETTING_UP').length}`}
  if(link?.state==='DOWN')$('selection').textContent+='\n未连接，仅显示所选链路位置';
  for(const id of ['nodeFail','nodeRestore'])$(id).disabled=!editable||!node;

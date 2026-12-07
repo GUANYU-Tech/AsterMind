@@ -13,9 +13,9 @@ def initialize_cells(configs, create, *, workers=None, progress=None):
     Successful objects remain owned here until the whole group is ready.
     """
     configs = tuple(configs)
-    workers = startup_policy(len(configs), workers)["workers"]
     if not configs:
         return {}
+    workers = startup_policy(len(configs), workers)["workers"]
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cell-startup")
     futures, pending, results = {}, set(), {}
     remaining = iter(configs)

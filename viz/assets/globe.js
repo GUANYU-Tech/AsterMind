@@ -1,6 +1,6 @@
 import * as THREE from '/assets/three.module.js';
 import {attachOrbitPlanes} from './globe_orbits.js';
-import {OrbitControls} from '/assets/OrbitControls.js';
+import {createGlobe,createNodeMarkers,createSatelliteMeshes,linkColors} from './globe-models.js';
 import {pickGlobeNode} from '/assets/globe_picking.js';
 import {createTopologyLinkLayers,updateTopologyLinkLayers,setTopologyLinksVisible} from '/assets/globe_links.js';
 const runtimeMode=Boolean(window.runtimeGlobeMode);
@@ -17,23 +17,12 @@ if(window.runtimeLiveMode){
  options.append(summary);toolbar.after(options);options.append(toolbar);
 }
 const note=document.createElement('div');note.textContent='滚轮缩放 拖动环绕 点击节点或链路查看物理数据 卫星与太阳翼模型尺寸已放大';note.style.cssText='font-size:12px;color:#9fb2cc;margin:6px 0';toolbar.after(note);
-const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setClearColor(0x02050b);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.25;container.append(renderer.domElement);
-const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(42,1,.02,500);camera.position.set(13,8,15);
-const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.07;controls.minDistance=6.6;controls.maxDistance=60;controls.autoRotateSpeed=.35;
-const sunlight=new THREE.DirectionalLight(0xfff5e5,3.2);sunlight.position.set(20,10,10);scene.add(sunlight,new THREE.AmbientLight(0x7caddb,.18));
-const texture=new THREE.TextureLoader().load('/assets/earth.jpg');texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=renderer.capabilities.getMaxAnisotropy();
-const earth=new THREE.Mesh(new THREE.SphereGeometry(6.378137,96,64),new THREE.MeshStandardMaterial({map:texture,roughness:.86,metalness:.02}));earth.scale.y=6356.752314/6378.137;scene.add(earth);
-const atmosphere=new THREE.Mesh(new THREE.SphereGeometry(6.49,72,48),new THREE.ShaderMaterial({uniforms:{color:{value:new THREE.Color(0x3289ec)}},vertexShader:'varying vec3 n; varying vec3 v; void main(){vec4 p=modelViewMatrix*vec4(position,1.0);n=normalize(normalMatrix*normal);v=normalize(-p.xyz);gl_Position=projectionMatrix*p;}',fragmentShader:'uniform vec3 color; varying vec3 n; varying vec3 v; void main(){float edge=pow(1.0-max(dot(normalize(n),normalize(v)),0.0),4.0);gl_FragColor=vec4(color,edge*0.5);}',transparent:true,side:THREE.FrontSide,depthWrite:false,blending:THREE.AdditiveBlending}));scene.add(atmosphere);
-let seed=1729;function random(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
-const starPositions=new Float32Array(6000);for(let i=0;i<2000;i++){const z=random()*2-1,a=random()*Math.PI*2,r=110;starPositions[i*3]=Math.sqrt(1-z*z)*Math.cos(a)*r;starPositions[i*3+1]=z*r;starPositions[i*3+2]=Math.sqrt(1-z*z)*Math.sin(a)*r}
-const starGeo=new THREE.BufferGeometry();starGeo.setAttribute('position',new THREE.BufferAttribute(starPositions,3));scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xb9d7ff,size:.13,sizeAttenuation:true,transparent:true,opacity:.7,depthWrite:false})));
+const {renderer,scene,camera,controls,sunlight,earth}=createGlobe();
+container.append(renderer.domElement);
 while(!window.networkReplayState()?.snapshot?.nodes)await new Promise(resolve=>setTimeout(resolve,40));
 const initial=window.networkReplayState(),catalog=initial.data.network.nodes,space=catalog.filter(n=>n.role!=='ground'&&(!n.cell_id||window.collectivePhysicalMembers)),grounds=catalog.filter(n=>n.role==='ground');
 const cellVisual=(await import('/assets/cell_visual.js')).attachComputeCells({THREE,scene,container,vector:v=>new THREE.Vector3(v[0]/1000,v[2]/1000,-v[1]/1000),catalog});
-const body=new THREE.InstancedMesh(new THREE.BoxGeometry(.035,.023,.025),new THREE.MeshStandardMaterial({color:0xe8bb63,metalness:.72,roughness:.3}),space.length);
-const panelCanvas=document.createElement('canvas');panelCanvas.width=256;panelCanvas.height=64;const panelCtx=panelCanvas.getContext('2d');panelCtx.fillStyle='#173973';panelCtx.fillRect(0,0,256,64);panelCtx.strokeStyle='#82a4ce';panelCtx.lineWidth=1;for(let x=2;x<256;x+=16){panelCtx.beginPath();panelCtx.moveTo(x,0);panelCtx.lineTo(x,64);panelCtx.stroke()}for(let y=2;y<64;y+=16){panelCtx.beginPath();panelCtx.moveTo(0,y);panelCtx.lineTo(256,y);panelCtx.stroke()}const panelTexture=new THREE.CanvasTexture(panelCanvas);panelTexture.colorSpace=THREE.SRGBColorSpace;
-const wings=new THREE.InstancedMesh(new THREE.BoxGeometry(.12,.003,.034),new THREE.MeshStandardMaterial({color:0xffffff,map:panelTexture,metalness:.48,roughness:.35,emissive:0x082247,emissiveIntensity:.25}),space.length);
-scene.add(body,wings);
+const {body,wings}=createSatelliteMeshes(scene,space.length);
 const groundMesh=new THREE.InstancedMesh(new THREE.ConeGeometry(.035,.09,5),new THREE.MeshStandardMaterial({color:0xffb95a,emissive:0xb36518,emissiveIntensity:.4}),grounds.length);scene.add(groundMesh);
 const orbitToggle=document.getElementById('showOrbits');
 const geometryPreview = initial.data.provenance?.scope === 'orbital_geometry_preview';
@@ -51,10 +40,8 @@ for (const [text,color] of [['通信轨道面','#4ed8ff'],['计算轨道面','#f
 }
 orbitStatus.setAttribute('role','status');orbitLegend.append(orbitStatus);toolbar.append(orbitLegend);
 const updateOrbitPlanes=attachOrbitPlanes(THREE,scene,container,orbitStatus,initial);
-const linkColors={communication_isl:0x45cfff,sgl:0xffa42f,cross_layer:0xf1a1ff,cell_isl:0xbb8aff,inter_cell:0xf47fbd};
 const linkLayers=createTopologyLinkLayers({THREE,scene,colors:linkColors,live:window.runtimeLiveMode});
-const markerGroups=[];
-for(const[role,color,size]of [['communication',0x54d8ff,6],['compute',0xd99cff,10],['ground',0xffbe47,19]]){const nodes=catalog.filter(n=>n.role===role&&(!n.cell_id||window.collectivePhysicalMembers)),geometry=new THREE.BufferGeometry(),canvas=document.createElement('canvas');canvas.width=canvas.height=64;const c=canvas.getContext('2d');c.fillStyle='#fff';c.beginPath();if(role==='ground'){c.moveTo(32,3);c.lineTo(61,58);c.lineTo(3,58);c.closePath()}else if(role==='compute'){c.rect(8,8,48,48)}else c.arc(32,32,24,0,Math.PI*2);c.fill();const map=new THREE.CanvasTexture(canvas),mesh=new THREE.Points(geometry,new THREE.PointsMaterial({color,size,sizeAttenuation:false,map,transparent:true,alphaTest:.2,depthWrite:false}));mesh.userData.nodes=nodes;scene.add(mesh);markerGroups.push({nodes,geometry,mesh,role})}
+const markerGroups=createNodeMarkers(scene,catalog.filter(n=>!n.cell_id||window.collectivePhysicalMembers));
 const linkLegend=document.createElement('div');linkLegend.style.cssText='font-size:12px;line-height:1.8;color:#acc5df';linkLegend.innerHTML='<span style="color:#45cfff">━ 通信 ISL</span>　<span style="color:#ffa42f">━ 星地链路</span>　<span style="color:#f1a1ff">━ 通信—计算</span>　<span style="color:#bb8aff">━ cell 内部</span><br>● 通信卫星　▤ 计算 cell（点击展开）　▲ 地面站 标记按屏幕大小显示，虚线为建链中';note.after(linkLegend);
 const pathGeometry=new THREE.BufferGeometry(),pathLines=new THREE.LineSegments(pathGeometry,new THREE.LineBasicMaterial({color:0xffd66f,transparent:true,opacity:.95}));scene.add(pathLines);
 const vector=v=>new THREE.Vector3(v[0]/1000,v[2]/1000,-v[1]/1000),dummy=new THREE.Object3D(),up=new THREE.Vector3(0,1,0);

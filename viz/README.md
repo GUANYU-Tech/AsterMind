@@ -57,6 +57,45 @@ cp "$three_dir"/examples/jsm/controls/OrbitControls.js viz/cell/vendor/
 
 ## 启动服务并运行实验
 
+四维装配和姿态实验与轨道传播在同一进程使用 SGP4 2.27。Basilisk 2.12.2 的上游包固定依赖 2.25。
+在仓库根目录、前端所用的 Python 环境中运行以下命令，生成并安装本平台的适配包。
+脚本保留上游算法和二进制，更新依赖声明和本地版本号，并重新生成 wheel 文件校验清单。
+
+```bash
+python -m pip install wheel
+python scripts/prepare-basilisk-wheel.py
+python -m pip install --find-links local/wheels 'bsk==2.12.2+astermind.1' 'sgp4==2.27' 'scipy>=1.10,<2'
+```
+
+如通过 pip 安装 AsterMind，`--find-links local/wheels` 与项目的 `.[attitude]` extra 可一起使用。
+从工作台打开「卫星装配与姿态」或访问 `/attitude`。
+页面将实例保存在当前浏览器，可选择一颗卫星观察或指定两颗进行激光链路对照。
+装配时可填写每件设备的功耗及产热功率，单位均为 W。空值表示未填写，零表示已知为零。
+点击在轨视图中的卫星即可查看本次仿真的全部装机设备。捕获中的链路画成虚线，接通后为实线，失锁后移除。
+整星清单通过 `satellite.devices` 读取。旧场景的顶层 `devices` 用于声明网络端点，
+加载时按归属星和设备 ID 归入这份清单。旧的通用终端保留未指定介质的类型。
+装配页预演时，所有卫星的本体 +Z 轴持续指向地心，+X 轴沿轨道前进方向。后端动力学测试仍可独立使用无外力矩刚体传播。
+后端接口 `POST /attitude/simulate` 接受三种姿态输入。默认 `nadir` 随轨道持续对地。`free` 由 Basilisk 传播无外力矩刚体，可给出机体系初始角速度（°/s）和三个主惯量（kg·m²）。`sequence` 对输入的带时标四元数作球面插值，给出规定的指向过程。它描述期望朝向，执行器力矩与闭环跟踪误差尚未建模。
+
+例如，在仓库根目录运行以下 Python 代码，卫星在 0 至 10 秒间绕当地轨道系 +X 轴转动 20°，随后保持该偏角。每帧给出本体系到地固系的旋转矩阵。将 `attitude` 换成 `{"mode": "free", "omega_body_deg_s": [0, 0, 5]}` 即可在相同轨道上运行 Basilisk 自由转动算例。
+
+```python
+from math import sin, cos, radians
+from viz.attitude_lab import simulate
+
+half = radians(20) / 2
+attitude = {"mode": "sequence", "samples": [
+    {"time_s": 0, "quaternion_xyzw": [0, 0, 0, 1]},
+    {"time_s": 10, "quaternion_xyzw": [sin(half), 0, 0, cos(half)]},
+]}
+result = simulate({"duration_s": 20, "satellites": [
+    {"phase_deg": 0, "platform": {"id": "EO-1", "kind": "remote_sensing", "attitude": attitude}}
+]})
+print(result["versions"], result["frames"][10]["EO-1"]["body_to_itrs"])
+```
+
+安装点用米，安装轴为本体系单位向量。每台激光终端可分别配置方位和俯仰行程（°）、两轴转速（°/s）、初始指向和精跟踪误差（µrad）。新装终端留空时预指向邻星，行程和转速不限，仍须满足两端孔径通视、终端空闲和 2 秒捕获。共享限速光头换星时从上一个指向转动。已有场景显式保存的固定圆锥仍按原值计算，可在装配页恢复宽松默认。
+
 在仓库根目录运行。首次启动会自动编译所需的 C/C++ 扩展。
 
 ```bash

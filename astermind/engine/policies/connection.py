@@ -12,6 +12,7 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
     nodes = {n.node_id: n for n in spec.nodes}
     edges: dict[tuple[str, str], str] = {}
     patches: set[tuple[str, str]] = set()
+    grid_ports = {}
 
     def add(a: str, b: str, kind: str) -> None:
         if a not in nodes or b not in nodes or a == b:
@@ -48,6 +49,7 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
                 wrap_planes=shell.get("wrap_planes", True),
                 wrap_slots=shell.get("wrap_slots", True),
                 cross_plane_offset=shell.get("cross_plane_offset", 0),
+                seam_slot_offset=shell.get("seam_slot_offset", 0),
                 explicit_pairs=tuple(tuple(p) for p in shell.get('explicit_pairs', ())),
                 cell_topologies={},
                 cell_link_overrides={},
@@ -58,6 +60,8 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
             )
             for edge in candidate_links(local):
                 add(edge["endpoint_a"], edge["endpoint_b"], edge["kind"])
+                if 'grid_ports' in edge:
+                    grid_ports[edge['endpoint_a'], edge['endpoint_b']] = edge['grid_ports']
                 if edge.get('topology_patch'):
                     patches.add(tuple(sorted((edge['endpoint_a'], edge['endpoint_b']))))
     if (
@@ -85,14 +89,17 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
                 raise ValueError("honeycomb currently requires cross_plane_offset=0")
             if (spec.wrap_planes and p_count > 1 and p_count % 2) or (spec.wrap_slots and s_count > 1 and s_count % 2):
                 raise ValueError("periodic honeycomb requires even wrapped dimensions")
-        def grid_edge(a, b, patch=False):
+        def grid_edge(a, b, ports, patch=False):
             if a in index and b in index and a != b:
                 add(index[a], index[b], 'communication_isl')
+                key = tuple(sorted((index[a], index[b])))
+                if spec.communication_topology == 'grid':
+                    grid_ports.setdefault(key, ports if key[0] == index[a] else ports[::-1])
                 if patch:
-                    patches.add(tuple(sorted((index[a], index[b]))))
+                    patches.add(key)
         for p, s in sorted(index):
             if s + 1 < s_count or spec.wrap_slots:
-                grid_edge((p, s), (p, (s + 1) % s_count))
+                grid_edge((p, s), (p, (s + 1) % s_count), ('forward', 'aft'))
             if spec.communication_topology == "honeycomb" and (p + s) % 2:
                 continue
             q, r = p + 1, s + spec.cross_plane_offset
@@ -100,11 +107,13 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
                 if not spec.wrap_planes:
                     continue
                 q %= p_count
+                if spec.communication_topology == 'grid':
+                    r += spec.seam_slot_offset
             if not 0 <= r < s_count:
                 if not spec.wrap_slots:
                     continue
                 r %= s_count
-            grid_edge((p, s), (q, r))
+            grid_edge((p, s), (q, r), ('right', 'left'))
         if spec.topology_repair == 'ronchetti_intra_orbit':
             # §4 patched hexGrid: bridge only consecutive intra-orbit holes.
             # Zero-laser satellites count as holes. Grid uses the same extension.
@@ -115,7 +124,7 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
                     pairs.append((occupied[-1], occupied[0] + s_count))
                 for a, b in pairs:
                     if b - a > 1:
-                        grid_edge((p, a), (p, b % s_count), patch=True)
+                        grid_edge((p, a), (p, b % s_count), ('forward', 'aft'), patch=True)
 
     compute = sorted(
         (n for n in spec.nodes if n.role == "compute"), key=lambda n: n.node_id
@@ -187,6 +196,7 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
             "endpoint_a": a,
             "endpoint_b": b,
             "kind": kind,
+            **({'grid_ports': grid_ports[a, b]} if (a, b) in grid_ports else {}),
             **({'topology_patch': 'ronchetti_intra_orbit'} if (a, b) in patches else {}),
         }
         for (a, b), kind in sorted(edges.items())

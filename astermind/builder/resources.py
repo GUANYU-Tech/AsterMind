@@ -118,6 +118,9 @@ def compile_topology(config):
                 or topology.satellite_to_cell[d.satellite] != cell.id
             ):
                 raise ValueError(f"placement is outside physical Cell {cell.id}")
+            model = topology.scenario.installed_gpu_model(d.id)
+            if model is not None and model != cell.hardware_id:
+                raise ValueError(f"{d.id}: installed GPU {model} differs from Cell {cell.hardware_id}")
         local = {
             d.id
             for d in topology.devices.values()

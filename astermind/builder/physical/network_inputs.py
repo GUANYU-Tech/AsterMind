@@ -242,6 +242,8 @@ def materialize_network_input(manifest, base_dir="."):
         name = shell["shell_id"]
         shell.setdefault('topology', 'grid')
         rows, layout = source_rows(shell["source"], name, topology=shell['topology'])
+        if shell['topology'] == 'grid' and shell['source']['type'] == 'walker_delta':
+            shell.setdefault('seam_slot_offset', shell['source'].get('walker_phase', 0))
         if shell['topology'] in {'grid', 'honeycomb'}:
             shell['grid_shape'] = [shell['source']['planes'], shell['source']['satellites_per_plane']]
             sources[-1].update(
@@ -260,6 +262,7 @@ def materialize_network_input(manifest, base_dir="."):
                     "wrap_planes",
                     "wrap_slots",
                     "cross_plane_offset",
+                    "seam_slot_offset",
                     "isl_profile",
                     "explicit_pairs",
                     "grid_shape",

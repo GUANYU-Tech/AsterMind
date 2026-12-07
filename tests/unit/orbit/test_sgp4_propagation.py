@@ -6,7 +6,7 @@ from importlib.metadata import PackageNotFoundError, version
 from unittest.mock import patch
 
 from astermind.builder.orbit import SGP4_ENGINE_VERSION, SGP4_REFERENCE_FRAME, Sgp4PropagationError, propagate_sgp4_teme
-from astermind.builder.orbit.sgp4.propagation import _Sgp4Api
+from astermind.builder.orbit.sgp4.propagation import _Sgp4Api, _load_sgp4_api
 
 from tests.unit.orbit.test_sgp4_elements import _bundle, _satellite
 
@@ -82,6 +82,11 @@ def _iss_bundle():
 
 
 class Sgp4PropagationTests(unittest.TestCase):
+    def test_rejects_upstream_basilisk_sgp4_pin(self):
+        with patch("astermind.builder.orbit.sgp4.propagation.version", return_value="2.25"):
+            with self.assertRaisesRegex(RuntimeError, r"sgp4==2\.27; found 2\.25"):
+                _load_sgp4_api()
+
     def test_fake_engine_receives_contract_units_and_output_is_canonical(self):
         payload = _bundle()
         payload["satellites"] = [payload["satellites"][0]]
@@ -191,7 +196,7 @@ class Sgp4PropagationTests(unittest.TestCase):
             ],
         )
 
-    @unittest.skipUnless(_has_tested_sgp4(), "requires the frozen python-sgp4 2.27 engine")
+    @unittest.skipUnless(_has_tested_sgp4(), "requires a supported python-sgp4 engine")
     def test_official_iss_example_agrees_with_tle_reference(self):
         from sgp4.api import Satrec, jday
 
