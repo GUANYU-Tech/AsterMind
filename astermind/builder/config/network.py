@@ -219,10 +219,12 @@ class LinkProfile:
             multiplier = value
         return self.bandwidth_bps * multiplier
 
-    def attributes(self, distance_km: float, time_s: float) -> dict:
+    def attributes(
+        self, distance_km: float, time_s: float, *, pointing_error_rad: float | None = None
+    ) -> dict:
         from astermind.engine.setup.link_budget import calculate_budget
 
-        result = calculate_budget(self, distance_km)
+        result = calculate_budget(self, distance_km, pointing_error_rad=pointing_error_rad)
         multiplier = self.bandwidth_at(time_s) / self.bandwidth_bps
         return {**result, "bandwidth_bps": result["budget_bandwidth_bps"] * multiplier}
 
@@ -262,11 +264,14 @@ class NetworkSpec:
     optical_link_model: str | None = None
     # With sample_hold, terminal eligibility changes only at orbit samples.
     pointing_sampling: str = "continuous"
+    dynamic_islsim_pointing_loss: bool = False
     # Additional slot advance when crossing the last-to-first Walker plane seam.
     seam_slot_offset: int = 0
 
     def __post_init__(self) -> None:
         from astermind.engine.setup.faults import validate_random_faults
+        if type(self.dynamic_islsim_pointing_loss) is not bool:
+            raise ValueError("dynamic_islsim_pointing_loss must be boolean")
         if self.pointing_sampling not in {"continuous", "sample_hold"}:
             raise ValueError("pointing_sampling must be continuous or sample_hold")
         if self.fault_timing not in {'boundary', 'continuous'}:
@@ -445,6 +450,8 @@ class NetworkSpec:
             result.pop('optical_link_model', None)
         if self.pointing_sampling == "continuous":
             result.pop("pointing_sampling")
+        if not self.dynamic_islsim_pointing_loss:
+            result.pop("dynamic_islsim_pointing_loss")
         return result
 
 # Preserve public serialization identities across the file-only move.

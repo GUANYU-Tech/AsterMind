@@ -212,7 +212,7 @@ def run_traffic(spec):
     return host
 
 
-def device_runtime(physical):
+def device_runtime(physical, *, fast_mode=False, external_bandwidth_gbps=100):
     """Use actual retained physics with a synthetic public device deployment."""
     from astermind.builder.models import Scenario
     from astermind.builder.topology import PhysicalTopology
@@ -230,11 +230,13 @@ def device_runtime(physical):
             devices.append(dict(id=terminal,satellite=owner,kind='terminal',external_access=True))
             links.append(dict(id=terminal+'-access',source=owner+':hub',target=terminal,bandwidth_gbps=100000))
         identity=f'physical-{index}'
-        links.append(dict(id=identity,source=terminals[0],target=terminals[1],bandwidth_gbps=100))
+        links.append(dict(id=identity, source=terminals[0], target=terminals[1],
+                          bandwidth_gbps=external_bandwidth_gbps))
         bindings[identity]=edge['link_id']
     graph=PhysicalTopology(Scenario.model_validate(dict(cells=[dict(id='resources',satellites=owners)],
         satellites=[dict(id=owner) for owner in owners],devices=devices,links=links,dynamic_external=True)))
     config=SimpleNamespace(horizon_ns=nanoseconds(physical.end_s),physical_link_bindings=bindings,
+        compute_mode='fast_mode' if fast_mode else None,
         runtime_network={},communication=CommPolicy(runtime_protocol='payload_only',inter_parameters=dict(startup_us=0)))
     host=DeviceRuntimeHost(graph,config,physical)
     return host,DeviceCommunicationRuntime(host,graph)

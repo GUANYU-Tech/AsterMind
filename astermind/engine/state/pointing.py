@@ -120,6 +120,11 @@ def shared_slew(dev, demand, previous, start, end):
     return capture if capture is not None else end, orientation
 
 
+def fine_residual_urad(fine, coarse_lag_urad):
+    coarse_error = fine.coarse_error_urad + coarse_lag_urad
+    return np.maximum(0., coarse_error - fine.correction_range_urad) + fine.residual_error_urad
+
+
 def terminal_limits(dev, radius, direction, before, after, dt, coarse_lag_urad=0.):
     """Return the acquisition mask and ordered tracking failures for one aperture."""
     offset = np.asarray(dev.mount.position_m)
@@ -137,7 +142,7 @@ def terminal_limits(dev, radius, direction, before, after, dt, coarse_lag_urad=0
     fine = dev.fine_pointing
     coarse_error = fine.coarse_error_urad + coarse_lag_urad
     capture = coarse_error <= (fine.acquisition_half_angle_urad or math.inf)
-    residual = np.maximum(0., coarse_error - fine.correction_range_urad) + fine.residual_error_urad
+    residual = fine_residual_urad(fine, coarse_lag_urad)
     fine_failure = (residual > fine.allowed_error_urad if fine.allowed_error_urad is not None else
                     coarse_lag_urad > fine.correction_range_urad + 1e-6)
     if (gimbal.continuous_azimuth and gimbal.elevation_deg is None and
@@ -330,6 +335,18 @@ class PointingModel:
         travel = np.array([r*(t-self.sample_times[index]) if math.isfinite(r) else math.inf for r in g.rates])
         return last + np.clip(delta, -travel, travel)
 
+    def _laser_pair(self, nodes, pair):
+        return tuple(next(d for d in self.terminals(node, "laser")
+                          if (d.id if d else None) == key)
+                     for node, key in zip(nodes, pair))
+
+    def _head_demand(self, nodes, devices, index):
+        def demand(t):
+            rays = self.line(nodes, devices, t)
+            return np.array(az_el(devices[index], rays[index])) if rays is not None else np.zeros(2)
+
+        return demand
+
     def acquire_shared_heads(self, edge, pair, start, drives):
         """Reserve shared heads while slewing from their last physical orientation to a new peer."""
         nodes = edge["endpoint_a"], edge["endpoint_b"]
@@ -337,22 +354,64 @@ class PointingModel:
         moving = [i for i,key in enumerate(keys) if key in self.shared_drives]
         if not moving:
             return start
-        devices = tuple(next(d for d in self.terminals(node, "laser") if (d.id if d else None) == key)
-                        for node,key in keys)
+        devices = self._laser_pair(nodes, pair)
         aligned = start
         for i in moving:
             dev = devices[i]
-            def demand(t, i=i, dev=dev):
-                rays = self.line(nodes, devices, t)
-                return np.array(az_el(dev, rays[i])) if rays is not None else np.zeros(2)
-
             previous = drives.get(keys[i], dev.gimbal.initial_az_el_deg)
             if callable(previous):
                 previous = previous(start)
+            demand = self._head_demand(nodes, devices, i)
             catch, command = shared_slew(dev, demand, previous, start, self.end)
             aligned = max(aligned, catch)
             drives[keys[i]] = command
         return aligned
+
+    def transmit_residuals(self, edge, pair, drive_start=None):
+        """Return an evaluator of each selected transmit head's fine residual in µrad."""
+        nodes = edge["endpoint_a"], edge["endpoint_b"]
+        roles = edge.get("grid_ports", (None, None))
+        devices = self._laser_pair(nodes, pair)
+        tracked = [
+            i for i, dev in enumerate(devices)
+            if isinstance(dev, LaserTerminal) and dev.gimbal is not None
+        ]
+        if not tracked:
+            return lambda t: {}
+        drives = {}
+        if drive_start is not None:
+            start, axes = drive_start
+            for i in tracked:
+                if axes[i] is not None:
+                    _, drives[i] = shared_slew(
+                        devices[i], self._head_demand(nodes, devices, i), axes[i], start, self.end
+                    )
+
+        def evaluate(t):
+            if self.sample_hold:
+                t = self.sample_times[bisect_right(self.sample_times, t) - 1]
+                if drive_start is not None:
+                    t = max(t, drive_start[0])
+            rays = self.line(nodes, devices, t)
+            if rays is None:
+                return {}
+            result = {}
+            for i in tracked:
+                dev = devices[i]
+                other = devices[1 - i]
+                demanded = np.array(az_el(dev, rays[i]))
+                if i in drives:
+                    actual = drives[i](t)
+                else:
+                    actual = self.head_command(nodes[i], dev, nodes[1 - i],
+                                               other.id if other else None, roles[i], demanded, t)
+                lag = gimbal_error_urad(demanded, actual)
+                if lag < 1e-6:
+                    lag = 0.
+                result[nodes[i]] = float(fine_residual_urad(dev.fine_pointing, lag))
+            return result
+
+        return evaluate
 
     def options(self, edge, t):
         nodes = edge["endpoint_a"], edge["endpoint_b"]
