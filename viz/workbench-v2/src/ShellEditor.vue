@@ -15,8 +15,19 @@ const throughputChoices=reactive(new WeakMap<Device,ThroughputPresetChoice>())
 function chooseThroughput(device:Device, choice:ThroughputPresetChoice|undefined){
   if(choice) throughputChoices.set(device,choice)
   else throughputChoices.delete(device)
+  if(device.kind==='gpu'){
+    if(choice?.id==='h200-sxm') device.hardware_id='nvidia_h200'
+    else if(device.hardware_id==='nvidia_h200') delete device.hardware_id
+  }
 }
-function editUnit(){shell.value.overrides[unit.value]=copy(shell.value.devices)}
+function editUnit(){
+  const cloned=copy(shell.value.devices)
+  shell.value.overrides[unit.value]=cloned
+  shell.value.overrides[unit.value].forEach((device,i)=>{
+    const choice=throughputChoices.get(shell.value.devices[i])
+    if(choice) throughputChoices.set(device,choice)
+  })
+}
 function add(){
   const item=copy(p.catalog[install.value])
   const prefix=item.kind.toUpperCase();let index=1
@@ -56,6 +67,15 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
 <ComputeThroughputField v-if="d.kind==='gpu'||d.kind==='cpu'" :key="chosen + '/' + unit + '/' + d.id"
   v-model="d.effective_gops" :kind="d.kind" :preset-choice="throughputChoices.get(d)"
   @update:preset-choice="chooseThroughput(d,$event)"/>
+<div v-if="d.kind==='gpu'&&d.hardware_id==='nvidia_h200'" class="fields device-parameters">
+<label>{{tr('千问每批最多请求数','Qwen requests per batch')}}<select :value="d.qwen_max_batch_size??1"
+  @change="d.qwen_max_batch_size=Number(($event.target as HTMLSelectElement).value)">
+  <option v-for="n in [1,2,3,4]" :key="n" :value="n">{{n}}</option>
+</select></label>
+<label v-if="(d.qwen_max_batch_size??1)>1">{{tr('千问凑批最长等待（秒）','Qwen batch collection window (s)')}}
+  <input type="number" min="0" step="any" placeholder="0.05" :value="d.qwen_batch_wait_s"
+    @input="d.qwen_batch_wait_s=($event.target as HTMLInputElement).value===''?undefined:($event.target as HTMLInputElement).valueAsNumber">
+</label></div>
 <div v-if="d.kind==='storage'" :key="chosen + '/' + unit" class="fields device-parameters storage-parameters">
 <StorageSizeField v-model="d.capacity_bytes" :label="tr('容量','Capacity')" :unit-label="tr('容量单位','Capacity unit')"/>
 <StorageSizeField v-model="d.block_size_bytes" :label="tr('块大小','Block size')" :unit-label="tr('块大小单位','Block size unit')"

@@ -122,6 +122,7 @@ class ObservationRuntime:
         self.camera_head = {}
         self.body_commands = {}
         self.gpu_free = {}
+        self.qwen_queues = {}
         self.photo_plans = {}
         self.commands = []
         self.first_motion = None

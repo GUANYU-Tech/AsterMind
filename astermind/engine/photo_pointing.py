@@ -1,6 +1,7 @@
 """Build a body-to-orbit pointing sequence from commands actually received onboard."""
 import math
 
+import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 from astermind.builder.config.platform import Attitude
@@ -19,6 +20,7 @@ class PointingConflict(ValueError):
 def pointing_plan(tasks):
     plans = {}
     previous = None
+    previous_rotation = None
     for task in sorted(tasks, key=lambda t: (t.capture_s, t.id)):
         target = rotation(task)
         travel = math.degrees(target.magnitude()) / task.slew_rate_deg_s
@@ -26,7 +28,7 @@ def pointing_plan(tasks):
         start = settled - travel
         if previous is not None and (previous.capture_s == task.capture_s or plans[previous.id]["nadir_s"] > start):
             start = previous.capture_s
-            direct = math.degrees((rotation(previous).inv() * target).magnitude()) / task.slew_rate_deg_s
+            direct = math.degrees((previous_rotation.inv() * target).magnitude()) / task.slew_rate_deg_s
             if start == task.capture_s or start + direct > settled + 1e-9:
                 raise PointingConflict(previous.id, task.id)
             settled = min(settled, start + direct)
@@ -34,6 +36,7 @@ def pointing_plan(tasks):
         plans[task.id] = dict(slew_start_s=start, settle_start_s=settled, capture_s=task.capture_s,
                               nadir_s=task.capture_s + travel)
         previous = task
+        previous_rotation = target
     return plans
 
 
@@ -54,6 +57,7 @@ def accept_pointing(runtime, task, sat):
     keys = dict(base_keys)
     keys.setdefault(0., identity)
     previous = None
+    previous_quat = identity
     for item in tasks:
         plan = plans[item.id]
         start, settled, end = plan["slew_start_s"], plan["settle_start_s"], plan["nadir_s"]
@@ -65,21 +69,32 @@ def accept_pointing(runtime, task, sat):
         for t in overlap:
             keys.pop(t, None)
         target = rotation(item).as_quat()
-        keys[start] = rotation(previous).as_quat() if previous and plans[previous.id]["nadir_s"] is None else identity
+        keys[start] = previous_quat if previous and plans[previous.id]["nadir_s"] is None else identity
         keys[settled] = keys[item.capture_s] = target
         if end is not None:
             keys[end] = identity
         previous = item
+        previous_quat = target
     sequence = Attitude(mode="sequence", samples=[dict(time_s=t, quaternion_xyzw=q) for t,q in sorted(keys.items())])
     # A new command may replace future motion but never a maneuver already executed.
     old = model.platforms[sat.id].attitude
     candidate = Slerp([s.time_s for s in sequence.samples], Rotation.from_quat([s.quaternion_xyzw for s in sequence.samples]))
     history = {now, *(s.time_s for s in old.samples if s.time_s < now), *(t for t in keys if t < now)}
-    for t in history:
-        _, body = model.pose(sat.id, t)
-        actual = Rotation.from_matrix(model.orbit_basis(sat.id, t).T @ body)
-        if (actual.inv() * candidate(min(t, candidate.times[-1]))).magnitude() > 1e-7:
+    if old.mode == "sequence":
+        # Both sequences are orbit-relative. Compare the same historical knots
+        # directly, without projecting each one to Earth-fixed coordinates and back.
+        times = np.asarray(sorted(history))
+        executed = model.relative[sat.id]
+        actual = executed(np.minimum(times, executed.times[-1]))
+        expected = candidate(np.minimum(times, candidate.times[-1]))
+        if np.any((actual.inv() * expected).magnitude() > 1e-7):
             raise ValueError("attitude_conflict")
+    else:
+        for t in history:
+            _, body = model.pose(sat.id, t)
+            actual = Rotation.from_matrix(model.orbit_basis(sat.id, t).T @ body)
+            if (actual.inv() * candidate(min(t, candidate.times[-1]))).magnitude() > 1e-7:
+                raise ValueError("attitude_conflict")
 
     runtime.install_pointing(sat.id, sequence, now)
     runtime.body_commands[sat.id] = base, {item.id:item for item in tasks}

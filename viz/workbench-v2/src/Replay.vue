@@ -13,6 +13,7 @@ import RunTiming from './RunTiming.vue'
 const p=defineProps<{batch:Batch}>()
 const query=new URLSearchParams(location.search)
 const {time,speed,playing,slow,seek,run,pause,inspect}=useClock(p.batch.duration_s)
+const playbackSpeeds=p.batch.duration_s>=3600?[0.25,1,4,16,60,240,1440]:[0.25,1,4,16]
 const api=shallowRef<TracksModule>(),error=ref(''),filter=ref('all'),search=ref('')
 const selected=ref(p.batch.missions.find(m=>m.request.id===query.get('task'))?.request.id??p.batch.missions.find(m=>m.plan.command)?.request.id??p.batch.missions[0]?.request.id)
 const mission=computed(()=>p.batch.missions.find(m=>m.request.id===selected.value))
@@ -101,7 +102,7 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <div class="run-stats"><span><b>{{batch.missions.length}}</b>{{tr('请求','requests')}}</span><span class="mint"><b>{{batch.counts.received??0}}</b>{{tr('地面收齐','delivered')}}</span><span class="amber"><b>{{batch.counts.rejected??0}}</b>{{tr('排期拒绝','rejected')}}</span><span v-if="batch.counts.failed" class="fault-count"><b>{{batch.counts.failed}}</b>{{tr('执行失败','failed during execution')}}</span></div></div>
 <section class="transport card"><button class="play" :aria-label="playing?tr('暂停','Pause'):tr('播放','Play')" @click="playing?pause():run()">{{playing?'Ⅱ':'▶'}}</button><label class="clock">T + {{stamp(time)}} s</label>
 <input type="range" min="0" :max="batch.duration_s" step="any" :value="time" @input="jump(Number(($event.target as HTMLInputElement).value))" :aria-label="tr('仿真时刻','Simulation time')">
-<span class="duration">{{batch.duration_s}} s</span><select v-model.number="speed" :aria-label="tr('播放速度','Playback speed')"><option v-for="n in [0.25,1,4,16]" :value="n">{{n}}×</option></select></section>
+<span class="duration">{{batch.duration_s}} s</span><select v-model.number="speed" :aria-label="tr('播放速度','Playback speed')"><option v-for="n in playbackSpeeds" :key="n" :value="n">{{n}}×</option></select></section>
 <FaultEvents :batch="batch" :scene="scene" :task="selected" :time="time" @seek="jump"/>
 <RunTiming v-if="batch.phase_wall_s" :phases="batch.phase_wall_s" :total="batch.total_wall_s!" :rebuilds="batch.pointing_rebuilds??0"/>
 <p v-if="error" role="alert">{{error}}</p><div class="replay-grid" :class="{tracking:node}">
@@ -116,8 +117,9 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <div v-if="tab==='events'"><p class="reject" v-if="mission.plan.reason">{{reasonText(mission)}}</p>
 <button v-if="slowSegment" class="slow" @click="inspect(slowSegment.start,slowSegment.end)">{{slow?tr('上注慢放中','Slowing uplink'):tr('慢放指令上注','Slow uplink playback')}} ▷</button>
 <p v-if="slowSegment&&time>=slowSegment.start&&time<=slowSegment.end" class="uplink-progress">{{tr('本次上注已发送','Uplink sent')}} {{Math.floor(uploadBytes)}} / {{Math.round(firstAttempt.reduce((sum,s)=>sum+s.bytes,0))}} Byte</p>
-<ol class="events"><li v-for="(ev,i) in log" :key="i" :class="{future:ev.time_s>time,now:ev.time_s===time}"><button @click="at(ev)"><strong>{{label(ev.stage)}}</strong><time>{{stamp(ev.time_s)}} s</time><small v-if="ev.path||ev.bytes!==undefined||ev.device||ev.station">{{[pathNodes(ev.path).map(name).join(' → '),ev.device,ev.station&&name(ev.station),ev.bytes!==undefined?ev.bytes.toLocaleString()+' Byte':''].filter(Boolean).join(' · ')}}</small><small v-if="ev.storage">{{ev.storage.device_id}} · {{ev.storage.used_blocks}} / {{ev.storage.total_blocks}} {{tr('块已用','blocks used')}}</small><small v-if="ev.reason">{{reasonText(mission,ev)}}</small></button></li></ol></div>
+<ol class="events"><li v-for="(ev,i) in log" :key="i" :class="{future:ev.time_s>time,now:ev.time_s===time}"><button @click="at(ev)"><strong>{{label(ev.stage)}}</strong><time>{{stamp(ev.time_s)}} s</time><small v-if="ev.path||ev.bytes!==undefined||ev.device||ev.station||ev.duration_s!==undefined">{{[pathNodes(ev.path).map(name).join(' → '),ev.device,ev.station&&name(ev.station),ev.bytes!==undefined?ev.bytes.toLocaleString()+' Byte':'',ev.duration_s!==undefined?stamp(ev.duration_s*1000)+' ms':''].filter(Boolean).join(' · ')}}</small><small v-if="ev.storage">{{ev.storage.device_id}} · {{ev.storage.used_blocks}} / {{ev.storage.total_blocks}} {{tr('块已用','blocks used')}}</small><small v-if="ev.reason">{{reasonText(mission,ev)}}</small></button></li></ol></div>
 <dl v-else class="details">
+<template v-if="mission.capture_series"><dt>{{tr('连续拍摄','Image series')}}</dt><dd>{{mission.capture_series.id}} · {{mission.capture_series.index}} / {{mission.capture_series.count}}</dd></template>
 <dt>{{tr('拍摄时间要求','Requested exposure')}}</dt><dd>{{mission.request.capture_s}}<template v-if="mission.request.latest_capture_s!=null"> – {{mission.request.latest_capture_s}}</template> s</dd>
 <template v-if="mission.request.delivery_deadline_s!=null"><dt>{{tr('地面收齐截止','Ground receipt deadline')}}</dt><dd>{{mission.request.delivery_deadline_s}} s</dd></template>
 <template v-if="mission.plan.command?.capture_s!=null"><dt>{{tr('排定拍摄时刻','Scheduled exposure')}}</dt><dd>{{mission.plan.command.capture_s}} s</dd></template>
@@ -134,7 +136,12 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <dt>{{mission.request.processing_demo?.duration_s?tr('每幅图处理时间','Processing time per image'):tr('计算耗时（估算）','Estimated compute time')}}</dt><dd>{{stamp(mission.observation.product.estimated_duration_s??0)}} s<template v-if="mission.observation.product.effective_gops !== undefined"> · {{formatThroughput(mission.observation.product.effective_gops)}}</template></dd>
 <dt>{{tr('回传结果','Delivered result')}}</dt><dd>{{label('demo_result_'+mission.observation.product.result_type)}} · {{mission.observation.product.bytes.toLocaleString()}} Byte</dd>
 </template>
-<template v-if="mission.observation.product?.model_id"><dt>{{tr('模型与结果','Model and result')}}</dt><dd>{{mission.observation.product.model_id}} · {{mission.observation.product.result_type}} · {{mission.observation.product.bytes.toLocaleString()}} Byte</dd></template>
+<template v-if="mission.observation.product?.model_id"><dt>{{tr('模型','Model')}}</dt><dd>{{mission.observation.product.model_id}}</dd></template>
+<template v-if="mission.observation.product?.gpu_batch_id"><dt>{{tr('GPU 批次','GPU batch')}}</dt><dd>{{mission.observation.product.gpu_batch_id}} · {{mission.observation.product.gpu_batch_size}} {{tr('条请求','requests')}}</dd></template>
+<template v-for="(seconds,phase) in mission.observation.product?.phase_durations_s" :key="phase">
+<dt>{{label(phase)}}</dt><dd>{{stamp(seconds*1000)}} ms</dd>
+</template>
+<template v-if="mission.observation.product?.model_id && !mission.observation.product.processing_method"><dt>{{tr('回传结果','Delivered result')}}</dt><dd>{{mission.observation.product.result_type}} · {{mission.observation.product.bytes.toLocaleString()}} Byte</dd></template>
 <dt>{{tr('最终结果','Final outcome')}}</dt><dd>{{label(mission.observation.status)}}</dd></dl></section></div>
 <FleetOverview v-if="api" :tracks="tracks" :api="api" :time="time" :selected="selected" @select="selectFromFleet($event.mission)"/>
 </div></template>

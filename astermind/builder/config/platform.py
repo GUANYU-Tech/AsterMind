@@ -64,6 +64,8 @@ class GPU(ComputeDevice):
     kind: Literal["gpu"] = "gpu"
     # The same hardware profile supplies compute throughput and memory to the Cell.
     hardware_id: Identifier | None = None
+    qwen_max_batch_size: Annotated[int, Field(strict=True, ge=1, le=4)] = 1
+    qwen_batch_wait_s: Annotated[FiniteFloat, Field(ge=0)] = 0.05
 
 
 class ImagingSensor(Device):

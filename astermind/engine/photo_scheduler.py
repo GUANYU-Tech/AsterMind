@@ -6,7 +6,9 @@ from astermind.builder.config.observation import FixedPhoto, PhotoCommand
 from astermind.engine.image_storage import ImageBooking, storage_conflict
 from astermind.engine.photo_pointing import PointingConflict, pointing_plan
 from astermind.engine.photo_format import raw_frame
-from astermind.engine.photo_processing import processing_output
+from astermind.engine.photo_processing import (
+    ProcessingUnavailable, vlm_workload, photo_processor, processing_output, processing_phases,
+)
 from astermind.engine.photo_target import target_angles
 from astermind.engine.state.network import NetworkUnavailable
 
@@ -51,8 +53,6 @@ def plan_photos(sim):
     storage_devices = {sat: [d for d in p.devices if d.kind == "storage"] for sat, p in platforms.items()}
     images = {(sat, d.id): raw_frame(d) for sat, p in platforms.items() for d in p.devices if d.kind == "camera"}
     image_bookings = defaultdict(list)
-    processors = {sat: next((d for d in p.devices if d.kind in ("cpu", "gpu")), None)
-                  for sat, p in platforms.items()}
     reserved = physical.fork()
 
     def evaluate(command, owner, device, uplinks):
@@ -93,6 +93,8 @@ def plan_photos(sim):
             if ready >= horizon:
                 raise Unavailable("processing_exceeds_horizon")
             stages["processing"] = dict(start_s=start, end_s=ready, satellite=owner, device=device.id)
+            if "phase_durations_s" in output:
+                stages["processing"]["phases"] = list(processing_phases(start, output["phase_durations_s"]))
         stages["downlink"] = forecast_leg(forecast, "downlink", owner, command.ground_station, ready, size)
         if stages["downlink"]["end_s"] > horizon:
             raise Unavailable("no_downlink_window")
@@ -114,12 +116,12 @@ def plan_photos(sim):
             raise ValueError(f"{fixed.id}: unknown installed camera or receiving station")
         task = fixed
         owner = task.compute_satellite or sat
-        device = processors.get(owner) if task.processing != "raw" else None
+        device = photo_processor(task, platforms.get(owner))
         if task.processing == "raw" or device:
             stages = None
             try:
                 stages, forecast, _ = evaluate(task, owner, device, {})
-            except (Unavailable, PointingConflict):
+            except (Unavailable, ProcessingUnavailable, PointingConflict):
                 # Without a predictable delivery time the image may stay pinned.
                 unlock = horizon
             else:
@@ -137,6 +139,7 @@ def plan_photos(sim):
         cameras = [(p, d) for p in platforms.values()
                    if req.imaging_candidates is None or p.id in req.imaging_candidates
                    for d in p.devices if d.kind == "camera"]
+        processors = {p.id: photo_processor(req, p) for p in platforms.values()}
         remote = sorted(p.id for p in platforms.values() if p.kind == "compute" and processors[p.id]
                         and (req.compute_candidates is None or p.id in req.compute_candidates))
         first, last = req.capture_s, min(req.latest_capture_s or req.capture_s, horizon)
@@ -151,7 +154,7 @@ def plan_photos(sim):
         elif not cameras:
             failures["no_camera"] += 1
         elif req.processing == "remote" and not remote:
-            failures["no_compute_satellite"] += 1
+            failures["vlm_requires_h200" if vlm_workload(req) else "no_compute_satellite"] += 1
         else:
             fields = req.model_dump(include=set(PhotoCommand.model_fields))
             for at in candidate_times(first, last):
@@ -172,15 +175,15 @@ def plan_photos(sim):
                     if not owners:
                         failures["no_compute_satellite"] += 1
                     for owner in owners:
-                        device = processors[owner] if req.processing != "raw" else None
+                        device = processors[owner]
                         if req.processing != "raw" and not device:
-                            failures["no_image_processor"] += 1
+                            failures["vlm_requires_h200" if vlm_workload(req) else "no_image_processor"] += 1
                             continue
                         command = FixedPhoto(**(fields | dict(capture_s=at, satellite=sat, camera=camera.id, yaw_pitch_roll_deg=angles,
                                             compute_satellite=owner if req.processing == "remote" else None)))
                         try:
                             stages, bookings, motion = evaluate(command, owner, device, uplinks)
-                        except (Unavailable, PointingConflict) as exc:
+                        except (Unavailable, ProcessingUnavailable, PointingConflict) as exc:
                             reason = str(exc)
                             failures[reason] += 1
                             if isinstance(exc, PointingConflict):

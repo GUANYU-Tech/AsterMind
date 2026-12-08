@@ -4,13 +4,14 @@ from contextlib import closing
 from copy import deepcopy
 import json
 from pathlib import Path
+from math import ceil
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import Field, model_validator
+from pydantic import Field, FiniteFloat, model_validator
 from scipy.spatial.transform import Rotation
 
 from astermind.builder.config.observation import PhotoRequest
@@ -32,16 +33,47 @@ class Outage(Contract):
     end_s: Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
+class RegionalPhotoRequest(PhotoRequest):
+    """Expand one target and product choice into independent single exposures."""
+
+    capture_count: Annotated[int, Field(strict=True, ge=1, le=1000)] = 1
+    capture_interval_s: Annotated[FiniteFloat, Field(gt=0)] = 5
+
+    def exposures(self):
+        fields = self.model_dump(exclude={"capture_count", "capture_interval_s"})
+        if self.capture_count == 1:
+            yield PhotoRequest.model_validate(fields), None
+            return
+        for index in range(self.capture_count):
+            offset = index * self.capture_interval_s
+            earliest = self.capture_s + offset
+            latest = self.latest_capture_s
+            if latest is not None:
+                latest += offset
+                if self.delivery_deadline_s is not None:
+                    latest = min(latest, self.delivery_deadline_s)
+            yield (
+                PhotoRequest.model_validate(dict(fields, id=f"{self.id}/shot-{index + 1:04d}",
+                                                 capture_s=earliest, latest_capture_s=latest)),
+                dict(id=self.id, index=index + 1, count=self.capture_count),
+            )
+
+
 class Batch(Contract):
     scenario: Literal["local", "global-photo-v1", "custom"] = "local"
     definition: MissionScene | None = None
-    requests: Annotated[tuple[PhotoRequest, ...], Field(min_length=1, max_length=1000)]
+    requests: Annotated[tuple[RegionalPhotoRequest, ...], Field(min_length=1, max_length=1000)]
     faults: tuple[Outage, ...] = ()
+    replay_step_s: Annotated[int, Field(strict=True, gt=0)] | None = None
 
     @model_validator(mode="after")
     def check_definition(self):
         if (self.scenario == "custom") != (self.definition is not None):
             raise ValueError("自定义场景需要提供与本次运行对应的星座、设备和地面站配置")
+        if sum(req.capture_count for req in self.requests) > 1000:
+            raise ValueError("每次仿真最多安排 1000 张照片")
+        if len({req.id for req in self.requests}) != len(self.requests):
+            raise ValueError("批次内的请求编号必须唯一")
         return self
 
 
@@ -101,17 +133,21 @@ def manifest_edges(manifest):
     return candidate_links(NetworkSpec.from_value(manifest["network"]))
 
 
-def run_batch(payload, *, preset_pointing_loss=True):
+def run_batch(payload, *, preset_pointing_loss=True, include_replay=True):
+    """Run the full mission timeline, optionally collecting visual replay frames."""
     start = perf_counter()
     from viz import global_photo
     batch = Batch.model_validate(payload)
-    if len({req.id for req in batch.requests}) != len(batch.requests):
-        raise ValueError("批次内的请求编号必须唯一")
+    exposures = tuple(item for req in batch.requests for item in req.exposures())
+    requests = tuple(req for req, _ in exposures)
+    if len({req.id for req in requests}) != len(requests):
+        raise ValueError("展开后的拍摄编号必须唯一")
     global_scene = batch.scenario == global_photo.GLOBAL
     manifest = batch.definition.manifest() if batch.definition else global_photo.scenario() if global_scene else scenario()
     if batch.definition is None:
         manifest["network"]["dynamic_islsim_pointing_loss"] = preset_pointing_loss
     duration = manifest["time"]["duration_s"]
+    replay_step = batch.replay_step_s or max(2 if global_scene else 1, ceil(duration / 2880))
     faults = [fault.model_dump() for fault in batch.faults]
     if any(not f["start_s"] < f["end_s"] <= duration for f in faults):
         raise ValueError(f"故障需要满足 0 ≤ 中断时刻 < 恢复时刻 ≤ {duration} 秒")
@@ -123,6 +159,9 @@ def run_batch(payload, *, preset_pointing_loss=True):
                 raise ValueError(f"故障对象不在当前场景中: {fault['target_id']}")
     if any(req.submitted_s > duration for req in batch.requests):
         raise ValueError("提交时刻超过场景终点")
+    if any(series and (req.capture_s > duration or (req.latest_capture_s or 0) > duration)
+           for req, series in exposures):
+        raise ValueError("连续拍摄的时段超过场景终点")
     scratch = RUNTIME / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=scratch) as folder:
@@ -130,7 +169,7 @@ def run_batch(payload, *, preset_pointing_loss=True):
         physical_start = perf_counter()
         physical_timing = run_network_experiment(manifest, dataset, _workers=1, export_mode="core")["timing_s"]
         scene_start = perf_counter()
-        config = build_scene(dataset, photo_requests=batch.requests, runtime_network={"faults": faults} if faults else {})
+        config = build_scene(dataset, photo_requests=requests, runtime_network={"faults": faults} if faults else {})
         init_start = perf_counter()
         with Simulation(config) as sim:
             before = perf_counter()
@@ -139,24 +178,30 @@ def run_batch(payload, *, preset_pointing_loss=True):
             planning_s = result["photo_planning_wall_s"]
             simulation_s = replay_start - before - planning_s
             fault_events = [e for e in sim.host.log if e["kind"] in {"fault_injected", "fault_restored"}] if faults else []
-            model = sim.physical.pointing
             scene = {}
-            for identity, platform in model.platforms.items():
-                frames = []
-                times = set(range(0, duration + 1, 2 if global_scene else 1))
-                times.update(s.time_s for s in platform.attitude.samples if s.time_s <= duration)
-                for at in sorted(times):
-                    pos, body = model.pose(identity, at)
-                    relative = Rotation.from_matrix(model.orbit_basis(identity, at).T @ body)
-                    frames.append(dict(time_s=at, position=pos.tolist(), body=body.tolist(),
-                                       body_to_orbit_xyzw=relative.as_quat().tolist()))
-                scene[identity] = dict(platform=platform.model_dump(mode="json"), frames=frames)
-            replay_end = perf_counter()
+            replay_end = replay_start
+            if include_replay:
+                model = sim.physical.pointing
+                for identity, platform in model.platforms.items():
+                    frames = []
+                    times = set(range(0, duration + 1, replay_step))
+                    times.add(duration)
+                    times.update(s.time_s for s in platform.attitude.samples if 0 <= s.time_s <= duration)
+                    for at in sorted(times):
+                        pos, body = model.pose(identity, at)
+                        relative = Rotation.from_matrix(model.orbit_basis(identity, at).T @ body)
+                        frames.append(dict(time_s=at, position=pos.tolist(), body=body.tolist(),
+                                           body_to_orbit_xyzw=relative.as_quat().tolist()))
+                    scene[identity] = dict(platform=platform.model_dump(mode="json"), frames=frames)
+                replay_end = perf_counter()
     missions = [dict(request=req.model_dump(), plan=result["photo_plans"][req.id],
-                     observation=result["observations"][req.id]) for req in batch.requests]
+                     observation=result["observations"][req.id],
+                     **({"capture_series": series} if series is not None else {}))
+                for req, series in exposures]
     summary = dict(id="batch-" + uuid4().hex, epoch=EPOCH, duration_s=duration, missions=missions, scenario=batch.scenario,
                    faults=faults, fault_events=fault_events, dynamic_islsim_pointing_loss=manifest["network"]["dynamic_islsim_pointing_loss"],
                    stations=manifest["ground_ingresses"],
+                   **(dict(replay_step_s=replay_step) if include_replay else {}),
                    **(dict(ground_access="relay_only") if batch.definition or global_scene else {}),
                    **(dict(definition=batch.definition.model_dump(mode="json")) if batch.definition else {}),
                    counts=dict(Counter(m["observation"]["status"] for m in missions)), audit=result["photo_audit"],

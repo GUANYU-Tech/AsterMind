@@ -11,9 +11,12 @@ import presentation from './global-presentation.json'
 
 type Panel='fleet'|'stations'|'faults'|'requests'
 type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:number;lon:number;
+  capture_count:number;capture_interval_s:number;
   windowed:boolean; deadline:number; latestExposure?:number|'';
   requirement:'raw'|'compress'|'vlm'; execution:'local'|'remote'; uplink_station:string;ground_station:string;
-  compressOutput:'fixed'|'ratio'; compressedBytes?:number; compressionRatio:number; compressSeconds:number; textBytes:number}
+  compressOutput:'fixed'|'ratio'; compressedBytes?:number; compressionRatio:number; compressSeconds:number; textBytes:number;
+  vlmModel:'demo'|'qwen_vl'|'earthdial'; promptTokens:number; outputTokens:number}
+const vlmContext={demo:0,qwen_vl:128000,earthdial:131072}
 const panels:Record<Panel,[string,string]>={fleet:['星座与设备','Constellations and devices'],stations:['地面站','Ground stations'],
   faults:['故障注入','Fault injection'],requests:['拍摄请求','Imaging requests']}
 const pane=ref<Panel>('fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
@@ -39,9 +42,11 @@ async function load(){
 function addRequest(){
   const key=++sequence,station=siteIds.value[0]
   requests.value.push({key,id:'OBS-'+String(key).padStart(3,'0'),submitted_s:0,capture_s:95,
+    capture_count:1,capture_interval_s:5,
     windowed:false, deadline:data.value!.duration_s,
     uplink_station:station,ground_station:station,requirement:'raw',execution:'local',lat:30.274,lon:120.155,
-    compressOutput:'fixed',compressedBytes:512_000,compressionRatio:4,compressSeconds:1,textBytes:512})
+    compressOutput:'fixed',compressedBytes:512_000,compressionRatio:4,compressSeconds:1,textBytes:512,
+    vlmModel:'qwen_vl',promptTokens:32,outputTokens:32})
   selected.value=requests.value.length-1
 }
 watch(siteIds,(ids,previous)=>{
@@ -52,14 +57,15 @@ watch(siteIds,(ids,previous)=>{
   }
 })
 function removeRequest(){requests.value.splice(selected.value,1);selected.value=Math.min(selected.value,requests.value.length-1)}
-function requestPayload({key,lat,lon,windowed,deadline,latestExposure,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,...fields}:Request){
+function requestPayload({key,lat,lon,windowed,deadline,latestExposure,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,vlmModel,promptTokens,outputTokens,...fields}:Request){
   const target={name:fields.id,lat_deg:lat,lon_deg:lon}
   const timing=windowed?{latest_capture_s:latestExposure||deadline,delivery_deadline_s:deadline}:{}
   if(requirement==='raw')return {...fields,...timing,target,processing:'raw'}
   const processing_demo=requirement==='compress'
     ? {method:requirement,duration_s:compressSeconds,
       ...(compressOutput==='fixed'?{result_bytes:compressedBytes}:{reduction_ratio:compressionRatio})}
-    : {method:requirement,result_bytes:textBytes}
+    : {method:requirement,result_bytes:textBytes,
+      ...(vlmModel!=='demo'?{[vlmModel]:{prompt_tokens:promptTokens,output_tokens:outputTokens}}:{})}
   return {...fields,...timing,target,processing:execution,processing_demo}
 }
 function addFault(){faults.value.push({key:++sequence,target_type:'node',target_id:siteIds.value[0],start_s:0,end_s:definition.value.duration_s})}
@@ -81,12 +87,20 @@ async function run(body?:unknown){
         await nextTick();invalid.reportValidity();return
       }
       const ids=new Set<string>()
+      if(requests.value.reduce((count,r)=>count+r.capture_count,0)>1000)
+        fail('requests',tr('每次仿真最多安排 1000 张照片','Each simulation supports at most 1000 images'))
       for(const [i,r] of requests.value.entries()){
         if(!r.id||ids.has(r.id)||!siteIds.value.includes(r.uplink_station)||!siteIds.value.includes(r.ground_station)
           ||r.submitted_s>r.capture_s||r.capture_s>d.duration_s){
           selected.value=i;fail('requests',tr('请检查请求编号、站点和拍摄时刻','Check the request ID, stations and exposure time'))
         }
         ids.add(r.id)
+        const lastShot=r.capture_s+(r.capture_count-1)*r.capture_interval_s
+        if(!Number.isSafeInteger(r.capture_count)||r.capture_count<1||
+          !Number.isFinite(r.capture_interval_s)||r.capture_interval_s<=0||
+          lastShot>(r.windowed?r.deadline:d.duration_s)){
+          selected.value=i;fail('requests',tr('请检查拍摄张数和间隔，最后一张须在时限内','Check the image count and spacing. The last exposure must fit within the deadline'))
+        }
         if(r.windowed&&(!(r.capture_s<=r.deadline&&r.deadline<=d.duration_s)||
           (r.latestExposure!==undefined&&r.latestExposure!==''&&!(r.capture_s<=r.latestExposure&&r.latestExposure<=r.deadline)))){
           selected.value=i;fail('requests',tr('请检查最早拍摄、最晚拍摄和交付截止的先后顺序','Check the exposure window and delivery deadline'))
@@ -100,8 +114,14 @@ async function run(body?:unknown){
             selected.value=i;fail('requests',tr('请检查压缩后大小或压缩比，以及每幅图的处理时间','Check the compressed size or ratio and the processing time per image'))
           }
         }
-        if(r.requirement==='vlm'&&(!Number.isSafeInteger(r.textBytes)||r.textBytes<1)){
-          selected.value=i;fail('requests',tr('请填写文字结果大小','Enter the text result size'))
+        if(r.requirement==='vlm'){
+          if(!Number.isSafeInteger(r.textBytes)||r.textBytes<1){
+            selected.value=i;fail('requests',tr('请填写文字结果大小','Enter the text result size'))
+          }
+          if(r.vlmModel!=='demo'&&(!Number.isSafeInteger(r.promptTokens)||!Number.isSafeInteger(r.outputTokens)
+            ||r.promptTokens<1||r.outputTokens<1||r.promptTokens+r.outputTokens+256>vlmContext[r.vlmModel])){
+            selected.value=i;fail('requests',tr('请检查 VLM 输入和输出 token 数','Check the VLM input and output token counts'))
+          }
         }
       }
       body={scenario:'custom',definition:d,faults:faults.value.map(({key,...f})=>f),
@@ -147,6 +167,8 @@ onMounted(load)
 <label>{{tr('提交时刻（秒）','Submission time (s)')}}<input type="number" v-model.number="active.submitted_s" required min="0" :max="active.capture_s" step="any"></label>
 <label>{{tr('时间要求','Time requirement')}}<select v-model="active.windowed"><option :value="false">{{tr('定时拍摄','Fixed exposure')}}</option><option :value="true">{{tr('时段内完成并交付','Deliver within a time window')}}</option></select></label>
 <label>{{active.windowed?tr('最早拍摄（秒）','Earliest exposure (s)'):tr('拍摄时刻（秒）','Exposure time (s)')}}<input type="number" v-model.number="active.capture_s" required min="0.000001" :max="data.duration_s" step="any"></label>
+<label>{{tr('拍摄张数','Image count')}}<input type="number" v-model.number="active.capture_count" required min="1" max="1000" step="1"></label>
+<label v-if="active.capture_count>1">{{active.windowed?tr('各张最早拍摄间隔（秒）','Spacing between earliest exposure times (s)'):tr('拍摄间隔（秒）','Exposure spacing (s)')}}<input type="number" v-model.number="active.capture_interval_s" required min="0.000001" step="any"></label>
 <template v-if="active.windowed"><label>{{tr('地面收齐截止（秒）','Ground receipt deadline (s)')}}<input type="number" v-model.number="active.deadline" required :min="active.capture_s" :max="data.duration_s" step="any"></label>
 <label>{{tr('最晚拍摄（可选，秒）','Latest exposure (optional, s)')}}<input type="number" v-model.number="active.latestExposure" :min="active.capture_s" :max="active.deadline" step="any"></label></template>
 <label>{{tr('上注站','Uplink station')}}<select v-model="active.uplink_station" required><option v-for="s in siteIds" :key="s">{{s}}</option></select></label>
@@ -171,9 +193,25 @@ onMounted(load)
 <label v-else>{{tr('压缩比（原图大小 ÷ 结果大小）','Compression ratio (original size ÷ output size)')}}<input v-model.number="active.compressionRatio" type="number" required min="1" step="any"></label>
 <label>{{tr('每幅图处理时间（秒）','Processing time per image (s)')}}<input v-model.number="active.compressSeconds" type="number" required min="0.000001" step="any"></label>
 </template>
-<label v-if="active.requirement==='vlm'">{{tr('文字结果大小（Byte）','Text result size (Byte)')}}<input v-model.number="active.textBytes" type="number" required min="1" max="9007199254740991" step="1"></label>
+<template v-if="active.requirement==='vlm'">
+<label>{{tr('VLM 模型','VLM model')}}<select v-model="active.vlmModel">
+<option value="qwen_vl">Qwen2.5-VL-3B-Instruct · H200</option>
+<option value="earthdial">EarthDial-4B RGB · H200</option>
+<option value="demo">{{tr('按图像大小估算','Estimate by image size')}}</option>
+</select></label>
+<label>{{tr('文字结果大小（Byte）','Text result size (Byte)')}}<input v-model.number="active.textBytes" type="number" required min="1" max="9007199254740991" step="1"></label>
+<template v-if="active.vlmModel!=='demo'">
+<label>{{tr('文本输入 token 数（含模板）','Input text tokens (including template)')}}<input v-model.number="active.promptTokens" type="number" required min="1" :max="vlmContext[active.vlmModel]-257" step="1"></label>
+<label>{{tr('输出 token 数','Output tokens')}}<input v-model.number="active.outputTokens" type="number" required min="1" :max="vlmContext[active.vlmModel]-257" step="1"></label>
+<p class="vlm-requirements subtle">{{tr('相机设为 3 个 RGB 波段，执行星选 H200 SXM 模板。每次处理一张图，模型输入统一为 448 × 448。','Set the camera to three RGB bands and choose H200 SXM on the processing satellite. Each request uses a 448 × 448 model input.')}}</p>
+</template>
+</template>
 </div>
 <div><button class="cta" type="submit">{{tr('调度并运行','Schedule and run')}} →</button></div></div>
 </section></div></fieldset></form>
 <p v-if="busy" role="status">{{tr('正在生成物理拓扑、计算姿态并调度任务…','Generating topology, solving attitude and scheduling requests…')}}</p>
 <p v-if="error" role="alert">{{error}} <button v-if="!data" @click="load">{{tr('重试','Retry')}}</button></p></div></template>
+
+<style scoped>
+.vlm-requirements{grid-column:1/-1;margin:0}
+</style>

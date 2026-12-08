@@ -10,6 +10,11 @@ watchEffect(()=>{
 const stages:Record<string,[string,string]>={
   delivery_deadline_missed:['无法在交付截止前收齐','Ground receipt deadline missed'],received_late:['地面逾期收齐','Received after deadline'],
   no_camera:['没有可用于拍摄的光学相机','No eligible optical camera'],no_image_processor:['没有可用的图像处理设备','No image processor'],
+  vlm_requires_rgb:['VLM 需要三波段 RGB 相机','The VLM requires a three-band RGB camera'],
+  vlm_requires_h200:['执行星需要配置 H200 SXM','The processing satellite needs an H200 SXM'],
+  earthdial_requires_rgb:['EarthDial 需要三波段 RGB 相机','EarthDial requires a three-band RGB camera'],
+  earthdial_requires_h200:['执行星需要配置 H200 SXM','The processing satellite needs an H200 SXM'],
+  vision_encoding:['视觉编码与投影','Vision encoding and projection'],prefill:['输入预填充','Prefill'],decode:['逐 token 生成','Decode'],
   no_compute_satellite:['没有可用的跨星处理卫星','No eligible computing satellite'],
   'communication deadline exceeded':['通信未能在截止时刻前完成','Communication deadline exceeded'],
   horizon_end:['仿真结束时仍未交付','Undelivered at simulation end'],uplink_failed:['上注失败','Uplink failed'],no_route:['无可用通信路径','No communication route'],

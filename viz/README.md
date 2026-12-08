@@ -125,6 +125,18 @@ V2 拍摄请求先选原图回传、裁剪／压缩或 VLM。后两项可在遥�
 
 裁剪／压缩可以直接填结果大小，也可以填压缩比，按 `原图字节数 ÷ 压缩比` 向上取整到 Byte。两种方式均按配置的每幅图处理时间运行，演示默认 512 KB 和 1 秒。VLM 的文字结果大小由用户填写，处理耗时按 `原图字节数 × 800,000 ÷ 有效每秒操作数` 估算。参考 3B 级模型将图像缩到约 448 × 448 后得到的 256 个视觉 token，再加约 64 个提示和输出 token，使用 `2 × 参数量 × token 数` 估算语言模型前向计算量，以默认 1536 × 1536 单波段 8 bit 原图折算约 80 万 FLOP/Byte。该近似用于演示，真实耗时需要用实际模型、板卡和影像实测校准。 [Qwen2.5-VL 模型资料](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) · [Transformer 推理计算量估算](https://proceedings.iclr.cc/paper_files/paper/2025/file/add3d389197ad2267f660ad060ef61f4-Paper-Conference.pdf#page=18)
 
+遥感批次默认生成回放帧。长场景自动降低动画采样密度，24 小时场景默认每 30 秒记录一帧，同时保留轨迹末帧及姿态关键帧。API 可通过批次的 `replay_step_s` 指定间隔。动画采样与物理仿真步长、任务事件时刻独立。仅做批量性能对照时，可用 `viz.photo_batch.run_batch(payload, include_replay=False)` 跳过回放帧和历史归档。
+
+同一目标可填写拍摄张数与间隔。API 字段为 `capture_count` 和 `capture_interval_s`。定时拍摄按间隔生成单图请求，窗口任务的每张图按间隔设置最早拍摄时刻，共用交付截止时间。每张图独立排程、处理和回传，回放显示所处序号。单次任务批次最多 1000 张。
+
+`python -m viz.photo_scale --output <结果目录>` 运行 100、300、1000 张的全天负载，混合原图、压缩和千问单图处理。测试使用 60 秒链路指向采样、预设带宽以及 60 秒回放采样。归档保留各星全天首尾和机动关键帧。
+
+H200 GPU 可配置 `qwen_max_batch_size`（1–4，默认 1）及 `qwen_batch_wait_s`（默认 0.05 秒）。单图千问请求在实收影像后进入对应卡的队列，够一批或等到时间上限就开始执行。批内共享设备时段，一批结束后生成彼此独立的交付结果。每批分别估算视觉编码、Prefill 和 Decode。当前使用整批 Prefill，规划阶段仍按单图串行预留资源。
+
+V2 拍摄请求选择 VLM 后，默认用 Qwen2.5-VL-3B-Instruct 估时，也可选择 EarthDial-4B RGB 或按图像大小估算。模型估时需要将相机波段数设为 3（RGB），在执行星上选 H200 SXM。首版按每次一张 448 × 448 的模型输入、256 个视觉 token 计算。文本输入 token 数包括聊天模板，输出 token 数包括 Prefill 生成的首个 token。回传字节数可独立配置。
+
+排程及执行共用单卡 H200 的 BF16 Roofline 估时，阶段按视觉编码与投影、Prefill、Decode 展示。千问的视觉编码器分 28 个窗口注意力层和 4 个全局注意力层。语言侧按 36 层相同的投影、GQA 注意力和 FFN 结构计价，Decode 的 KV 读取随上下文增长。沿用 Fast Mode 的 H200 默认效率，Tensor 70%、HBM 96%，假设模型权重已加载且启用 KV 缓存。估时覆盖主矩阵算子和主要显存流量，图像解码、缩放、分词及启动开销需要在真机校准时补充。 [Qwen2.5-VL 配置](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/66285546d2b821cf421d4f5eb2576359d3770cd3/config.json) [EarthDial RGB 配置](https://huggingface.co/akshaydudhane/EarthDial_4B_RGB/blob/ae752c478051e573d30fc6b8478d733f32d7d651/config.json) · [作者实现](https://github.com/hiyamdebary/EarthDial/blob/main/src/earthdial/model/internvl_chat/modeling_internvl_chat.py)
+
 遥感星和计算星使用同一套 CPU／GPU 配置，支持手填有效算力或用设备 FP32 峰值乘有效比例。旧请求仍可使用 `processing_profile`。开发者可通过 `PointingModel.pose` 查询指定时刻的姿态，用 `photo_target.find_capture_windows` 按给定姿态查询采样得到的几何可拍窗口。
 
 页面会保存任务 ID 和可重新打开的回放地址。输入 ID 点击「查询时间线」，或打开 `/observation?mode=fixed&task=<任务ID>`，可以查看同一次运行，并点击任一事件定位回放。接口 `GET /observation/task?id=<任务ID>` 返回原始请求字段、姿态、执行事件、上下行传输片段和结果。记录存放在 `viz/.runtime/fixed-photo.sqlite`。
