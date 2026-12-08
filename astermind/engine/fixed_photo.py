@@ -2,11 +2,13 @@
 
 from scipy.spatial.transform import Rotation
 
+from astermind.builder.config.platform import Storage
+
 from .photo_pointing import accept_pointing, pointing_plan, rotation
 from .photo_processing import deliver_photo
 
 
-def schedule_fixed_photo(runtime, task, sat, source, ground):
+def schedule_fixed_photo(runtime, task, sat, camera, source, ground):
     sim = runtime.sim
     clock = sim.loop
     model = sim.physical.pointing
@@ -92,7 +94,6 @@ def schedule_fixed_photo(runtime, task, sat, source, ground):
         geometry = {}
         if not reason and task.target:
             from .photo_target import observed_target
-            camera = next(d for d in sat.devices if d.id == task.camera)
             visible, geometry = observed_target(model, sat.id, camera, task.target, task.capture_s)
             if not visible:
                 reason = "target_outside_camera"
@@ -102,11 +103,22 @@ def schedule_fixed_photo(runtime, task, sat, source, ground):
             return
         product = dict(id=task.id + "/image", mode="fixed_photo", bytes=task.image_bytes,
                        satellite=sat.id, camera=task.camera, captured_s=task.capture_s,
+                       width_pixels=camera.pixels, height_pixels=camera.pixels,
+                       bands=camera.bands, bits_per_sample=camera.bits_per_sample,
+                       half_fov_deg=camera.half_fov_deg,
                        body_to_orbit_xyzw=actual.as_quat().tolist(), **geometry)
         record("captured", product_id=product["id"], bytes=task.image_bytes)
+        store = runtime.store_image(sat, product)
+        if store is None:
+            row["status"] = "failed"
+            reason = "storage_full" if any(isinstance(d, Storage) for d in sat.devices) else "no_image_storage"
+            record("failed", reason=reason)
+            return
+        record("image_ready", satellite=sat.id, product_id=product["id"], bytes=task.image_bytes,
+               storage=store.state())
         if row["plan"]["nadir_s"] is not None:
             record("returning")
-        deliver_photo(runtime, task, row, product, source, ground, record)
+        deliver_photo(runtime, task, row, product, source, ground, record, store)
 
     schedule(task.submitted_s, "submitted", submit)
     schedule(task.capture_s, "capture", capture, priority=5)

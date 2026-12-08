@@ -18,6 +18,10 @@
 .editor-stack details>summary{color:var(--muted);font-size:14px;cursor:pointer}.editor-stack details>.fields{margin-top:12px}
 .toolbar{align-items:end;flex-wrap:wrap}.toolbar select{width:auto;max-width:100%}
 .equipment{display:grid;grid-template-columns:minmax(90px,1.2fr) minmax(70px,1.3fr) repeat(2,minmax(58px,.7fr)) auto;align-items:end;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.equipment .device-parameters{grid-column:1/-1}
+.mission-panel .storage-parameters{grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,.8fr)}
+@media(max-width:740px){.mission-panel .storage-parameters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.mission-panel .storage-parameters{grid-template-columns:1fr}}
 .equipment strong,.equipment button{align-self:center}.equipment strong{font-size:14px}
 .outage-row{padding-bottom:14px;border-bottom:1px solid var(--line)}.outage-row>button{margin-top:12px}
 .mission-rail .draft-list button{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;font:inherit}

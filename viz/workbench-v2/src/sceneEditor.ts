@@ -2,7 +2,7 @@ import {tr} from './locale'
 import type {Station} from './archive'
 
 export type Role='remote_sensing'|'compute'|'communication'
-export interface Device {id:string;kind:string;electrical_power_w?:number|null;heat_w?:number|null;[key:string]:unknown}
+export interface Device {id:string;kind:string;electrical_power_w?:number|null;heat_w?:number|null;capacity_bytes?:number;block_size_bytes?:number;eviction_policy?:'lru';effective_gops?:number;[key:string]:unknown}
 export interface Shell {
   kind:Role; planes:number; satellites_per_plane:number; altitude_km:number; inclination_deg:number
   walker_phase:number; raan0_deg:number; u0_deg:number; devices:Device[]; overrides:Record<string,Device[]>

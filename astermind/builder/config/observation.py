@@ -41,6 +41,45 @@ class ObservationTask(Contract):
     end_s: Annotated[FiniteFloat, Field(gt=0)]
 
 
+ImageBytes = Annotated[int, Field(strict=True, gt=0, le=2**53-1)]
+# Rough 3B-model estimate: 2 x 3B x 320 tokens / (1536 x 1536 Byte).
+VLM_DEMO_FLOPS_PER_BYTE = 800_000
+
+
+class PhotoProcessingProfile(Contract):
+    model_id: Identifier
+    duration_s: Annotated[FiniteFloat, Field(gt=0)]
+    result_type: Identifier
+    result_bytes: ImageBytes
+
+
+class PhotoProcessingDemo(Contract):
+    method: Literal["compress", "vlm", "detect"]
+    operations_per_byte: Annotated[FiniteFloat, Field(ge=1e-6, le=1e9)] | None = None
+    duration_s: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    reduction_ratio: Annotated[FiniteFloat, Field(ge=1)] | None = None
+    result_bytes: ImageBytes | None = None
+
+    @model_validator(mode="after")
+    def check_result_definition(self):
+        if self.method == "compress":
+            if self.duration_s is not None:
+                if (self.result_bytes is None) == (self.reduction_ratio is None) or self.operations_per_byte is not None:
+                    raise ValueError("fixed-time compression requires either a result size or a reduction ratio")
+            elif self.reduction_ratio is None or self.operations_per_byte is None or self.result_bytes is not None:
+                raise ValueError("compression requires fixed size and time or a legacy size ratio and workload")
+        elif (self.result_bytes is None or self.reduction_ratio is not None or self.duration_s is not None
+              or (self.method == "detect" and self.operations_per_byte is None)):
+            raise ValueError("analysis requires a result size and a supported workload")
+        elif self.method == "vlm" and self.operations_per_byte is None:
+            object.__setattr__(self, "operations_per_byte", VLM_DEMO_FLOPS_PER_BYTE)
+        return self
+
+    @property
+    def result_type(self):
+        return {"compress": "image", "vlm": "text", "detect": "detections"}[self.method]
+
+
 class PhotoCommand(Contract):
     id: Identifier
     ground_station: Identifier
@@ -49,8 +88,10 @@ class PhotoCommand(Contract):
     submitted_s: Annotated[FiniteFloat, Field(ge=0)] = 0
     capture_s: Annotated[FiniteFloat, Field(gt=0)]
     yaw_pitch_roll_deg: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
-    image_bytes: Annotated[int, Field(strict=True, gt=0, le=2**53-1)]
-    processing: Literal["raw", "crop", "compress", "remote"] = "raw"
+    image_bytes: ImageBytes | None = None  # Size override for older scenarios.
+    processing: Literal["raw", "crop", "compress", "local", "remote"] = "raw"
+    processing_profile: PhotoProcessingProfile | None = None
+    processing_demo: PhotoProcessingDemo | None = None
     processing_bytes_s: Annotated[FiniteFloat, Field(gt=0)] = 2_000_000
     command_bytes: Annotated[int, Field(strict=True, gt=0)] = 256
     slew_rate_deg_s: Annotated[FiniteFloat, Field(gt=0)] = 1
@@ -64,6 +105,14 @@ class PhotoCommand(Contract):
     def check_submission(self):
         if self.submitted_s > self.capture_s:
             raise ValueError("the request must be submitted by the capture time")
+        if self.processing_profile and self.processing_demo:
+            raise ValueError("choose one processing model")
+        if self.processing_profile and self.processing != "remote":
+            raise ValueError("processing profiles require remote processing")
+        if self.processing_demo and self.processing not in ("local", "remote"):
+            raise ValueError("processing demos require local or remote execution")
+        if self.processing == "local" and not self.processing_demo:
+            raise ValueError("local execution requires a processing demo")
         return self
 
 

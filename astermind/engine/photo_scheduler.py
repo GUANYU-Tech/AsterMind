@@ -4,6 +4,7 @@ import math
 
 from astermind.builder.config.observation import FixedPhoto, PhotoCommand
 from astermind.engine.photo_pointing import PointingConflict, pointing_plan
+from astermind.engine.photo_processing import estimate_processing
 from astermind.engine.photo_target import target_angles
 from astermind.engine.state.network import NetworkUnavailable
 
@@ -69,12 +70,11 @@ def plan_photos(sim):
             stages["offload"] = forecast_leg(forecast, "offload", sat, owner, ready, size)
             ready = stages["offload"]["end_s"]
         if device:
-            start, ready = device_slot(device_bookings[owner, device], ready, size / command.processing_bytes_s)
+            duration, size, _ = estimate_processing(command, size, device)
+            start, ready = device_slot(device_bookings[owner, device.id], ready, duration)
             if ready >= horizon:
                 raise Unavailable("processing_exceeds_horizon")
-            stages["processing"] = dict(start_s=start, end_s=ready, satellite=owner, device=device)
-            divisor = 2 if command.processing == "remote" else 5
-            size = (size + divisor - 1) // divisor
+            stages["processing"] = dict(start_s=start, end_s=ready, satellite=owner, device=device.id)
         stages["downlink"] = forecast_leg(forecast, "downlink", owner, command.ground_station, ready, size)
         if stages["downlink"]["end_s"] > horizon:
             raise Unavailable("no_downlink_window")
@@ -85,9 +85,9 @@ def plan_photos(sim):
         cameras = [(p, d) for p in platforms.values()
                    if req.imaging_candidates is None or p.id in req.imaging_candidates
                    for d in p.devices if d.kind == "camera"]
-        cpus = {p.id: next((d.id for d in p.devices if d.kind in ("cpu", "gpu")), None)
+        processors = {p.id: next((d for d in p.devices if d.kind in ("cpu", "gpu")), None)
                 for p in platforms.values()}
-        remote = sorted(p.id for p in platforms.values() if p.kind == "compute" and cpus[p.id]
+        remote = sorted(p.id for p in platforms.values() if p.kind == "compute" and processors[p.id]
                         and (req.compute_candidates is None or p.id in req.compute_candidates))
         first, last = req.capture_s, min(req.latest_capture_s or req.capture_s, horizon)
         best = None
@@ -114,11 +114,12 @@ def plan_photos(sim):
                     if not owners:
                         failures["no_compute_satellite"] += 1
                     for owner in owners:
-                        device = cpus[owner] if req.processing != "raw" else None
+                        device = processors[owner] if req.processing != "raw" else None
                         if req.processing != "raw" and not device:
                             failures["no_image_processor"] += 1
                             continue
                         command = FixedPhoto(**(fields | dict(capture_s=at, satellite=sat, camera=camera.id, yaw_pitch_roll_deg=angles,
+                                            image_bytes=req.image_bytes or camera.raw_image_bytes,
                                             compute_satellite=owner if req.processing == "remote" else None)))
                         try:
                             stages, bookings, motion = evaluate(command, owner, device)

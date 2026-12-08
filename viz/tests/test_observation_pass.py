@@ -115,7 +115,8 @@ class ObservationPassTests(unittest.TestCase):
         self.assertEqual(row["status"], "received")
         events = {e["stage"]: e["time_s"] for e in row["events"]}
         self.assertEqual(list(events), ["submitted", "awaiting_uplink", "uplink", "uplink_received",
-            "slewing", "settling", "captured", "returning", "awaiting_downlink", "downlink", "nadir", "received"])
+            "slewing", "settling", "captured", "image_ready", "returning", "awaiting_downlink", "downlink",
+            "nadir", "received", "image_unlocked"])
         self.assertLess(events["uplink_received"], events["slewing"])
         self.assertEqual([events[k] for k in ("slewing", "settling", "captured", "nadir")], [83, 98, 100, 115])
         self.assertEqual(row["product"]["bytes"], task["image_bytes"])
@@ -138,6 +139,21 @@ class ObservationPassTests(unittest.TestCase):
         self.assertEqual(row["events"][-1], dict(stage="failed", time_s=17.05, reason="uplink_late"))
         self.assertNotIn("slewing", [event["stage"] for event in row["events"]])
         self.assertEqual(missed["platform"]["attitude"]["mode"], "nadir")
+
+    def test_frame_with_insufficient_storage_does_not_become_ready(self):
+        from copy import deepcopy
+        from viz.observation_lab import DEFAULT_SATELLITE, simulate
+
+        platform = deepcopy(DEFAULT_SATELLITE)
+        storage = next(d for d in platform["devices"] if d["kind"] == "storage")
+        storage.update(capacity_bytes=2**20, block_size_bytes=2**20)
+        task = dict(id="storage-full", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
+                    capture_s=100, yaw_pitch_roll_deg=[0, 0, 15])
+        row = simulate(dict(fixed_photo=task, platform=platform))["observation"]
+        self.assertEqual(row["status"], "failed")
+        self.assertIn(dict(stage="failed", time_s=100, reason="storage_full"), row["events"])
+        self.assertNotIn("image_ready", [event["stage"] for event in row["events"]])
+        self.assertEqual(row["downlink_segments"], [])
 
     def test_fixed_photo_waits_for_rf_reacquisition_after_large_roll(self):
         from viz.observation_lab import simulate

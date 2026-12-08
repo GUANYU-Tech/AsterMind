@@ -51,7 +51,8 @@ _demo_lock = Lock()
 def global_demo():
     from viz.global_photo import GLOBAL, demo_requests
     with _demo_lock:
-        return latest_hundred(global_only=True, baseline=True) or save(dict(scenario=GLOBAL, requests=demo_requests()))
+        return latest_hundred(global_only=True, baseline=True, relay_only=True) or save(
+            dict(scenario=GLOBAL, requests=demo_requests()))
 
 
 def scenario():
@@ -148,6 +149,7 @@ def run_batch(payload, *, preset_pointing_loss=True):
     summary = dict(id="batch-" + uuid4().hex, epoch=EPOCH, duration_s=duration, missions=missions, scenario=batch.scenario,
                    faults=faults, fault_events=fault_events, dynamic_islsim_pointing_loss=manifest["network"]["dynamic_islsim_pointing_loss"],
                    stations=manifest["ground_ingresses"],
+                   **(dict(ground_access="relay_only") if batch.definition or global_scene else {}),
                    **(dict(definition=batch.definition.model_dump(mode="json")) if batch.definition else {}),
                    counts=dict(Counter(m["observation"]["status"] for m in missions)), audit=result["photo_audit"],
                    planning_wall_s=result["photo_planning_wall_s"], simulation_wall_s=simulation_s,
@@ -185,12 +187,13 @@ def lookup_task(batch_id, task_id):
     return next((m for m in (summary or {}).get("missions", ()) if m["request"]["id"] == task_id), None)
 
 
-def latest_hundred(*, global_only=False, baseline=False):
+def latest_hundred(*, global_only=False, baseline=False, relay_only=False):
     with closing(database()) as db:
         row = db.execute("SELECT summary FROM photo_batches WHERE json_array_length(summary, '$.missions')=100 "
                          "AND (?=0 OR json_extract(summary, '$.scenario')='global-photo-v1') "
-                         "AND (?=0 OR coalesce(json_array_length(summary, '$.faults'),0)=0) ORDER BY rowid DESC LIMIT 1",
-                         (int(global_only), int(baseline))).fetchone()
+                         "AND (?=0 OR coalesce(json_array_length(summary, '$.faults'),0)=0) "
+                         "AND (?=0 OR json_extract(summary, '$.ground_access')='relay_only') ORDER BY rowid DESC LIMIT 1",
+                         (int(global_only), int(baseline), int(relay_only))).fetchone()
     return json.loads(row[0]) if row else None
 
 

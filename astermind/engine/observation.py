@@ -4,7 +4,8 @@ from collections import Counter
 import numpy as np
 from scipy.spatial.transform import Rotation
 from astermind.builder.config.observation import FixedPhoto, StripObservation
-from astermind.builder.config.platform import GPU, OpticalCamera
+from astermind.builder.config.platform import GPU, OpticalCamera, Storage
+from astermind.engine.image_storage import ImageStorage
 from astermind.engine.optical_strip import collect_strip
 from astermind.engine.state.network import ground_position_km
 from astermind.engine.state.pointing import az_el, gimbal_motion, gimbal_error_urad, unit
@@ -116,6 +117,7 @@ class ObservationRuntime:
         self.sim = sim
         self.results = {}
         self.camera_free = {}
+        self.image_stores = {}
         self.camera_head = {}
         self.body_commands = {}
         self.gpu_free = {}
@@ -187,6 +189,17 @@ class ObservationRuntime:
             raise ValueError(f"{owner}: select a downlink terminal for this observation")
         return ports[0].id if ports else None
 
+    def store_image(self, sat, product):
+        for device in sat.devices:
+            if isinstance(device, Storage):
+                key = (sat.id, device.id)
+                if key not in self.image_stores:
+                    self.image_stores[key] = ImageStorage(device)
+                store = self.image_stores[key]
+                if store.write(product):
+                    return store
+        return None
+
     def schedule(self, task):
         sim = self.sim
         model = sim.physical.pointing
@@ -197,7 +210,9 @@ class ObservationRuntime:
             raise ValueError(f"{task.id}: unknown installed camera or receiving station")
         if isinstance(task, FixedPhoto):
             from .fixed_photo import schedule_fixed_photo
-            schedule_fixed_photo(self, task, sat, self.terminal(sat.id, task.source_terminal),
+            if task.image_bytes is None:
+                task = task.model_copy(update={"image_bytes": camera.raw_image_bytes})
+            schedule_fixed_photo(self, task, sat, camera, self.terminal(sat.id, task.source_terminal),
                                  self.terminal(task.ground_station, task.receiving_terminal))
             return
         is_strip = isinstance(task, StripObservation)

@@ -14,6 +14,11 @@ const stages:Record<string,[string,string]>={
   horizon_end:['仿真结束时仍未交付','Undelivered at simulation end'],uplink_failed:['上注失败','Uplink failed'],no_route:['无可用通信路径','No communication route'],
   submitted:['请求提交','Submitted'], awaiting_uplink:['等待上注','Awaiting uplink'], uplink:['指令上注','Uplink'], uplink_received:['指令到星','Command received'],
   slewing:['开始机动','Slew started'], settling:['开始稳定','Settling'], captured:['拍摄曝光','Exposure'], returning:['姿态回转','Returning'], nadir:['恢复对地','Nadir restored'],
+  image_ready:['影像入库就绪','Image stored and ready'],image_unlocked:['影像解锁','Image unlocked'],
+  storage_full:['星上存储空间不足','Onboard storage is full'],no_image_storage:['拍摄卫星未配置星上存储','No storage on imaging satellite'],
+  demo_compress:['裁剪／压缩后回图','Crop or compress, return an image'],
+  demo_vlm:['VLM 读图后回文字','VLM, return text'],demo_detect:['目标检测','Object detection'],
+  demo_result_image:['图片','Image'],demo_result_text:['文字','Text'],demo_result_detections:['目标列表','Detection list'],
   processing:['星上处理','Processing'], processed:['处理完成','Processed'], awaiting_downlink:['等待下传','Awaiting downlink'], downlink:['数据下传','Downlink'],
   received:['地面收齐','Delivered'], rejected:['排期拒绝','Rejected'], failed:['执行失败','Failed'], pending:['未提交','Pending'],waiting:['等待','Waiting'],attitude:['姿态准备','Pointing'],
   offload:['跨星传输','Offload'], offload_received:['算力星收齐','Compute node received'],awaiting_offload:['等待跨星传输','Awaiting offload'],
@@ -21,7 +26,7 @@ const stages:Record<string,[string,string]>={
   no_uplink_window:['没有可用上注窗口','No uplink window'],target_below_horizon:['目标在地平线以下','Target below horizon'],
   attitude_conflict:['姿态机动与其他任务冲突','Pointing conflict'],no_downlink_window:['没有可用下传窗口','No downlink window'],
   no_offload_window:['没有可用跨星窗口','No offload window'],uplink_late:['指令无法及时到星','Command arrives too late'],input_received:['处理输入已收齐','Processing input received'],
-  imaging_conflict:['拍摄资源冲突','Imaging conflict'], raw:['原图直传','Raw image'],crop:['星上裁剪','Crop'],compress:['星上压缩','Compression'],remote:['跨星处理','Remote processing']
+  imaging_conflict:['拍摄资源冲突','Imaging conflict'], raw:['原图回传','Return original image'],crop:['星上裁剪','Crop'],compress:['星上压缩','Compression'],remote:['跨星处理','Remote processing']
 }
 export function label(key:string) {return stages[key]?tr(...stages[key]):key}
 export function stamp(t:number) {return Number(t.toFixed(6)).toString()}

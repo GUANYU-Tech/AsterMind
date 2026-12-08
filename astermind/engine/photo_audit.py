@@ -1,5 +1,6 @@
 """Check the recorded execution independently of the scheduler's reservations."""
 from collections import defaultdict
+from math import ceil
 
 
 def audit_photos(plans, observations):
@@ -17,6 +18,8 @@ def audit_photos(plans, observations):
             continue
         task = plan["command"]
         order = ["submitted", "uplink", "uplink_received", "slewing", "settling", "captured"]
+        if "image_ready" in times or "image_unlocked" in times:
+            order.append("image_ready")
         if task["processing"] == "remote":
             order.extend(["offload", "input_received"])
         if task["processing"] != "raw":
@@ -35,8 +38,16 @@ def audit_photos(plans, observations):
             e = next(e for e in events if e["stage"] == "processing")
             processors[e["satellite"], e["device"]].append((times["processing"], times["processed"], identity))
         if row["status"] == "received":
-            divisor = {"raw": 1, "crop": 5, "compress": 5, "remote": 2}[task["processing"]]
-            expected = (task["image_bytes"] + divisor - 1) // divisor
+            profile = task.get("processing_profile")
+            demo = task.get("processing_demo")
+            if demo:
+                expected = (ceil(task["image_bytes"] / demo["reduction_ratio"])
+                            if demo.get("reduction_ratio") else demo["result_bytes"])
+            elif profile:
+                expected = profile["result_bytes"]
+            else:
+                divisor = {"raw": 1, "crop": 5, "compress": 5, "remote": 2}[task["processing"]]
+                expected = (task["image_bytes"] + divisor - 1) // divisor
             delivered = sum(s["bytes"] for s in row["downlink_segments"])
             if "received" not in times or not row["product"] or row["product"]["bytes"] != expected or delivered + 1e-5 < expected:
                 issue("incomplete_delivery")

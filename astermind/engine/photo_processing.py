@@ -1,5 +1,25 @@
 """Byte-based image products, sharing the runtime's device queues and network."""
-def deliver_photo(runtime, task, row, raw, source, ground, record):
+
+
+from math import ceil
+
+
+def estimate_processing(task, input_bytes, device):
+    demo = task.processing_demo
+    if demo:
+        size = ceil(input_bytes / demo.reduction_ratio) if demo.reduction_ratio else demo.result_bytes
+        duration = demo.duration_s
+        if duration is None:
+            duration = input_bytes * demo.operations_per_byte / (device.effective_gops * 1e9)
+        return duration, size, demo.result_type
+    profile = task.processing_profile
+    if profile:
+        return profile.duration_s, profile.result_bytes, profile.result_type
+    divisor = 2 if task.processing == "remote" else 5
+    return input_bytes / task.processing_bytes_s, (input_bytes + divisor - 1) // divisor, "image"
+
+
+def deliver_photo(runtime, task, row, raw, source, ground, record, store):
     sim = runtime.sim
     transport = sim.network.communication_policy
     horizon = sim.config.horizon_ns / 1e9
@@ -8,9 +28,14 @@ def deliver_photo(runtime, task, row, raw, source, ground, record):
     row["original"] = raw
     row["product"] = raw
 
+    def unlock_original():
+        store.unlock(raw["id"])
+        record("image_unlocked", satellite=task.satellite, product_id=raw["id"], storage=store.state())
+
     def failed(reason):
         row["status"] = "failed"
         record("failed", reason=str(getattr(reason, "reason", reason)))
+        unlock_original()
 
     def downlink(product, terminal):
         row["product"] = product
@@ -19,6 +44,7 @@ def deliver_photo(runtime, task, row, raw, source, ground, record):
         def received():
             row["status"] = "received"
             record("received", **details)
+            unlock_original()
         runtime.release(task, "downlink", lambda: transport.submit_transfer(
             "observation/" + task.id, terminal, ground, product["bytes"], received, failed))
 
@@ -47,18 +73,28 @@ def deliver_photo(runtime, task, row, raw, source, ground, record):
         now = sim.loop.now_s
         key = (owner, device.id)
         start = max(now, runtime.gpu_free.get(key, 0.))
-        end = start + raw["bytes"] / task.processing_bytes_s
+        duration, result_bytes, result_type = estimate_processing(task, raw["bytes"], device)
+        end = start + duration
         if end > horizon:
             failed("processing_exceeds_horizon")
             return
         runtime.gpu_free[key] = end
         details = dict(satellite=owner, device=device.id, operation=task.processing)
+        if task.processing_demo:
+            details["operation"] = "demo_" + task.processing_demo.method
+        if task.processing_profile:
+            details["model_id"] = task.processing_profile.model_id
         if start > now:
             record("processor_wait", **details)
         def finish():
-            divisor = 2 if remote else 5
             product = dict(id=task.id + "/" + task.processing, original_image_id=raw["id"], satellite=owner,
-                           processing=task.processing, bytes=(raw["bytes"] + divisor - 1) // divisor)
+                           processing=task.processing, bytes=result_bytes, result_type=result_type)
+            if task.processing_demo:
+                product.update(processing_method=task.processing_demo.method, estimated_duration_s=duration)
+                if task.processing_demo.duration_s is None:
+                    product["effective_gops"] = device.effective_gops
+            if task.processing_profile:
+                product["model_id"] = task.processing_profile.model_id
             record("processed", product_id=product["id"], bytes=product["bytes"], **details)
             downlink(product, terminal)
         sim.loop.schedule(start, 2, task.id+"/processing", lambda: record("processing", bytes=raw["bytes"], **details), owner_id=task.id)

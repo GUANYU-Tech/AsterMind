@@ -78,7 +78,7 @@ function renderUplink(){
         if(!parts)continue;
         const item=document.createElement('li'),b=document.createElement('button'),time=document.createElement('time');
         time.textContent=fmt(e.time_s);b.type='button';b.append(time);
-        for(const text of [...parts,e.bytes&&e.bytes+' B',e.reason&&(reasons[e.reason]||e.reason)].filter(Boolean)){
+        for(const text of [...parts,e.bytes&&e.bytes+' Byte',e.reason&&(reasons[e.reason]||e.reason)].filter(Boolean)){
             const span=document.createElement('span');span.textContent=text;b.append(span);
         }
         b.onclick=()=>seekEvent(i);item.append(b);list.append(item);
@@ -96,7 +96,7 @@ function renderLog(){
     buttons=events.map((e,i)=>{
         const b=document.createElement('button'),time=document.createElement('time'),label=document.createElement('span');
         b.className='obs-event';b.dataset.leg=category(e.stage);b.type='button';time.textContent=fmt(e.time_s);
-        label.textContent=[stages[e.stage]||e.stage,e.reason&&(reasons[e.reason]||e.reason),e.bytes&&e.bytes+' B',
+        label.textContent=[stages[e.stage]||e.stage,e.reason&&(reasons[e.reason]||e.reason),e.bytes&&e.bytes+' Byte',
             operations[e.operation],e.satellite,e.device,e.path?.join(' → ')].filter(Boolean).join(' · ');
         b.append(time,label);b.onclick=()=>seekEvent(i);return b;
     });
@@ -157,7 +157,7 @@ function paint(){
     $('imageState').textContent=event.stage==='failed'?(reasons[event.reason]||event.reason):
         onGround?'地面已收齐':captured?(tx?'正在接收影像':stages[event.stage]):'等待拍摄';
     $('productImage').hidden=$('downloadImage').hidden=!onGround||!p?.image_url;
-    $('productMeta').textContent=onGround?(fixed?p.id+' · '+p.bytes+' B':p.id+' · '+p.pixels+' × '+p.pixels+' RGB · '+mb(p.bytes)):'';
+    $('productMeta').textContent=onGround?(fixed?p.id+' · '+p.bytes+' Byte':p.id+' · '+p.pixels+' × '+p.pixels+' RGB · '+mb(p.bytes)):'';
 }
 $('playPass').onclick=()=>animation?stop():play();
 $('passClock').oninput=()=>{stop();selectedEvent=null;t=Number($('passClock').value);paint();};
@@ -231,8 +231,8 @@ async function run(){
 function updateIdentity(){
     $('lookupId').value=data.task.id;
     const received=data.observation.events.find(e=>e.stage==='received');
-    $('lookupStatus').textContent=[data.task.satellite,data.task.camera,'原图 '+data.task.image_bytes+' B',
-        operations[data.task.processing]||'原图直传',received?'地面收齐 '+data.observation.product.bytes+' B':stages[data.observation.status]].join(' · ');
+    $('lookupStatus').textContent=[data.task.satellite,data.task.camera,'原图 '+data.task.image_bytes+' Byte',
+        operations[data.task.processing]||'原图直传',received?'地面收齐 '+data.observation.product.bytes+' Byte':stages[data.observation.status]].join(' · ');
     const query=new URLSearchParams({mode:'fixed',task:data.task.id});
     if(data.batch_id)query.set('batch',data.batch_id);
     $('batchLink').href=data.batch_id?'/photo-batch?'+new URLSearchParams({batch:data.batch_id,task:data.task.id}):'/photo-batch';

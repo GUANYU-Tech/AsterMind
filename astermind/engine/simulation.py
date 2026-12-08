@@ -522,7 +522,10 @@ class Simulation:
             else "completed_with_failures",
             "configuration": self.config.model_dump(),
             "requests": self.state,
-            **({"observations": observations} if observation_runtime else {}),
+            **({"observations": observations, "observation_storage": [
+                dict(satellite=sat, **store.state())
+                for (sat, _), store in observation_runtime.image_stores.items()
+            ]} if observation_runtime else {}),
             **({"photo_plans": photo_plans, "photo_planning_wall_s": planning_s, "photo_audit": audit} if photo_plans else {}),
             "decisions": self.decisions,
             "request_state_events": self.request_state_events,

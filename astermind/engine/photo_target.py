@@ -1,4 +1,6 @@
 """Point a mounted frame camera at a geodetic target and verify its executed footprint."""
+import math
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -31,3 +33,24 @@ def observed_target(model, sat, camera, target, at):
     visible = (np.dot(origin-point, point/RADII**2) > 0 and error <= camera.half_fov_deg
                and clearance + 1e-8 >= model.platforms[sat].body_radius_m)
     return visible, dict(target=target.model_dump(), target_itrs_km=point.tolist(), pointing_error_deg=error)
+
+
+def find_capture_windows(model, sat, camera, target, start_s, end_s, *, step_s=1.0):
+    """Return sampled geometric [start, end) windows under the supplied pose history."""
+    if not (math.isfinite(step_s) and step_s > 0 and model.start <= start_s < end_s <= model.end):
+        raise ValueError("capture window search needs a positive step and bounds within the pose history")
+    windows = []
+    opened = None
+    for offset in range(math.ceil((end_s - start_s) / step_s)):
+        at = start_s + offset * step_s
+        if at >= end_s:
+            break
+        visible, _ = observed_target(model, sat, camera, target, at)
+        if visible and opened is None:
+            opened = at
+        elif not visible and opened is not None:
+            windows.append((opened, at))
+            opened = None
+    if opened is not None:
+        windows.append((opened, end_s))
+    return windows
