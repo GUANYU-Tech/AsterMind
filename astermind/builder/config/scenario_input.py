@@ -211,7 +211,7 @@ def _add_dataset_links(data, manifest):
         return
 
     root, _, _ = load_dataset(manifest)
-    spec = NetworkSpec.from_value(_read_json(root / "materialized_input.json")["network"])
+    spec = NetworkSpec.from_prepared(_read_json(root / "materialized_input.json")["network"])
     attributes = PhysicalAttributes(root / "physical_state.sqlite")
     prepared_ids = attributes.metadata["link_frames"]
     terminals = {}

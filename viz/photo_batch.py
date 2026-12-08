@@ -99,13 +99,15 @@ def manifest_edges(manifest):
     return candidate_links(NetworkSpec.from_value(manifest["network"]))
 
 
-def run_batch(payload):
+def run_batch(payload, *, preset_pointing_loss=True):
     from viz import global_photo
     batch = Batch.model_validate(payload)
     if len({req.id for req in batch.requests}) != len(batch.requests):
         raise ValueError("批次内的请求编号必须唯一")
     global_scene = batch.scenario == global_photo.GLOBAL
     manifest = batch.definition.manifest() if batch.definition else global_photo.scenario() if global_scene else scenario()
+    if batch.definition is None:
+        manifest["network"]["dynamic_islsim_pointing_loss"] = preset_pointing_loss
     duration = manifest["time"]["duration_s"]
     faults = [fault.model_dump() for fault in batch.faults]
     if any(not f["start_s"] < f["end_s"] <= duration for f in faults):
@@ -145,7 +147,7 @@ def run_batch(payload):
     missions = [dict(request=req.model_dump(), plan=result["photo_plans"][req.id],
                      observation=result["observations"][req.id]) for req in batch.requests]
     summary = dict(id="batch-" + uuid4().hex, epoch=EPOCH, duration_s=duration, missions=missions, scenario=batch.scenario,
-                   faults=faults, fault_events=fault_events,
+                   faults=faults, fault_events=fault_events, dynamic_islsim_pointing_loss=manifest["network"]["dynamic_islsim_pointing_loss"],
                    stations=manifest["ground_ingresses"],
                    **(dict(ground_access="relay_only") if batch.definition or global_scene else {}),
                    **(dict(definition=batch.definition.model_dump(mode="json")) if batch.definition else {}),
@@ -155,8 +157,8 @@ def run_batch(payload):
     return summary, scene
 
 
-def save(payload, *, source_batch=None):
-    summary, scene = run_batch(payload)
+def save(payload, *, source_batch=None, preset_pointing_loss=True):
+    summary, scene = run_batch(payload, preset_pointing_loss=preset_pointing_loss)
     summary["created_at"] = archived_now()
     if source_batch:
         summary["source_batch"] = source_batch
@@ -171,9 +173,13 @@ def inject(payload):
     if not source:
         raise ValueError("未找到源批次")
     faults = (*source.get("faults", ()), Outage.model_validate(payload["fault"]).model_dump())
-    return save(dict(scenario=source["scenario"], definition=source.get("definition"),
+    pointing_loss = source.get("dynamic_islsim_pointing_loss", False)
+    definition = source.get("definition")
+    if definition is not None:
+        definition = {"dynamic_islsim_pointing_loss": pointing_loss, **definition}
+    return save(dict(scenario=source["scenario"], definition=definition,
                      requests=[m["request"] for m in source["missions"]], faults=faults),
-                source_batch=source["id"])
+                source_batch=source["id"], preset_pointing_loss=pointing_loss)
 
 
 def lookup_task(batch_id, task_id):

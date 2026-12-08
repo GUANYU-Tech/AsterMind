@@ -151,9 +151,14 @@ def _configuration(location, identity, serialized):
     return cfg
 
 
-def calculate(profile, distance_km):
+def calculate(profile, distance_km, *, pointing_error_rad: float | None = None):
+    """Evaluate a budget with an optional per-call transmit residual in radians."""
     if not math.isfinite(distance_km) or distance_km <= 0:
         raise ValueError('ISLSim requires a finite positive link distance')
+    if pointing_error_rad is not None and (
+        type(pointing_error_rad) not in (int, float) or not math.isfinite(pointing_error_rad) or pointing_error_rad < 0
+    ):
+        raise ValueError('pointing_error_rad must be a finite nonnegative angle')
     # Configuration construction is portable. Only an actual local calculation
     # binds the external implementation, then reuses that immutable binding.
     with _LOCK:
@@ -161,9 +166,18 @@ def calculate(profile, distance_km):
             root, identity, _ = _api(profile.islsim_source_sha256)
             object.__setattr__(profile, '_islsim_binding', (root, identity))
         root, identity = profile._islsim_binding
-    _, model, _ = _modules(str(root), tuple(sorted(identity.items())))
-    cfg = _configuration(str(root), tuple(sorted(identity.items())),
-                         json.dumps(profile.islsim_config, sort_keys=True, allow_nan=False))
+    identity_key = tuple(sorted(identity.items()))
+    config, model, _ = _modules(str(root), identity_key)
+    parameters = profile.islsim_config
+    if pointing_error_rad is not None:
+        if not any(field.name == 'pointing_error_rad' for field in fields(config.ChannelConfig)):
+            raise ISLSimUnavailable('The bound ISLSim does not support pointing_error_rad')
+        parameters = {
+            **parameters,
+            'channel': {**parameters['channel'], 'pointing_error_rad': float(pointing_error_rad)},
+        }
+    cfg = _configuration(str(root), identity_key,
+                         json.dumps(parameters, sort_keys=True, allow_nan=False))
     value = model.compute_link(cfg, distance_km)
     rate = value.total_bw_gbps * 1e9
     if not math.isfinite(rate) or rate < 0 or type(value.feasible) is not bool:

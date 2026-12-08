@@ -219,10 +219,12 @@ class LinkProfile:
             multiplier = value
         return self.bandwidth_bps * multiplier
 
-    def attributes(self, distance_km: float, time_s: float) -> dict:
+    def attributes(
+        self, distance_km: float, time_s: float, *, pointing_error_rad: float | None = None
+    ) -> dict:
         from astermind.engine.setup.link_budget import calculate_budget
 
-        result = calculate_budget(self, distance_km)
+        result = calculate_budget(self, distance_km, pointing_error_rad=pointing_error_rad)
         multiplier = self.bandwidth_at(time_s) / self.bandwidth_bps
         return {**result, "bandwidth_bps": result["budget_bandwidth_bps"] * multiplier}
 
@@ -264,6 +266,7 @@ class NetworkSpec:
     pointing_sampling: str = "continuous"
     # Additional slot advance when crossing the last-to-first Walker plane seam.
     seam_slot_offset: int = 0
+    dynamic_islsim_pointing_loss: bool = True
 
     def __post_init__(self) -> None:
         from astermind.engine.setup.faults import validate_random_faults
@@ -388,6 +391,7 @@ class NetworkSpec:
             "wrap_planes",
             "wrap_slots",
             "inter_cell_links",
+            "dynamic_islsim_pointing_loss",
         ):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"{key} must be boolean")
@@ -429,12 +433,17 @@ class NetworkSpec:
         return cls(**value)
 
     @classmethod
+    def from_prepared(cls, value):
+        # Datasets written before dynamic pointing loss used the static link budget.
+        return cls.from_value({"dynamic_islsim_pointing_loss": False, **value})
+
+    @classmethod
     def from_recording(cls, value):
         # Replay reads the recorded directional attributes without re-running retired models.
         profiles = {name: LinkProfile(**p, _from_recording=True)
                     if p.get('capacity_model') == 'optical_photon_budget' else p
                     for name, p in value['link_profiles'].items()}
-        return cls.from_value({**value, 'link_profiles': profiles})
+        return cls.from_prepared({**value, 'link_profiles': profiles})
 
     def to_dict(self) -> dict[str, Any]:
         result = to_jsonable(self)

@@ -14,7 +14,7 @@ LEGACY_SCHEMA = "orbitserve.physical_dataset.v1"
 PHYSICS_VERSION = "sample_hold_directional_solar_visibility_islsim_v4"
 
 
-def input_fingerprint(concrete, *, legacy=False):
+def input_fingerprint(concrete, *, legacy=False, pointing_default=True):
     value = deepcopy(concrete)
     if legacy:
         value.get('network', {}).pop('transport_model', None)
@@ -23,6 +23,9 @@ def input_fingerprint(concrete, *, legacy=False):
         # Configuration fingerprinting remains portable. Actual local preparation
         # includes the external implementation hashes in its frozen input.
         value['network'] = physical_network_settings(freeze_network_profiles(value.get('network', {})))
+        # None verifies the exact historical representation, including an absent field.
+        if pointing_default is not None:
+            value['network'].setdefault('dynamic_islsim_pointing_loss', pointing_default)
     value.pop("route_probes", None)
     return hashlib.sha256(
         json.dumps(
@@ -116,9 +119,9 @@ def load_dataset(reference, concrete=None, *, verify_exports=True):
         raise ValueError("incomplete physical dataset")
     _verify_files(root, files)
     stored = json.loads((root / "materialized_input.json").read_text(encoding="utf-8"))
-    if value['input_sha256'] not in {input_fingerprint(stored), input_fingerprint(stored, legacy=True)}:
+    if value['input_sha256'] not in {input_fingerprint(stored, pointing_default=None), input_fingerprint(stored, legacy=True)}:
         raise ValueError("physical dataset input identity mismatch")
-    if concrete is not None and input_fingerprint(stored) != input_fingerprint(concrete):
+    if concrete is not None and input_fingerprint(stored, pointing_default=False) != input_fingerprint(concrete):
         raise ValueError("物理配置与数据包不匹配，请返回第一步重新生成")
     result = json.loads((root / ('network_result.json' if legacy else 'core_result.json')).read_text(encoding="utf-8"))
     from astermind.builder.physical.network import TERMINAL_ALLOCATION_MODEL
@@ -183,10 +186,11 @@ def validate_dataset_input(reference, physical, base_dir="."):
     requested = input_fingerprint(snapshot_network_input(physical, base_dir, bind_islsim=True))
     if requested not in {manifest.get("source_sha256"), manifest["input_sha256"]}:
         stored = json.loads((root / 'materialized_input.json').read_text(encoding='utf-8'))
-        if requested != input_fingerprint(stored):
+        stored_hash = input_fingerprint(stored, pointing_default=False)
+        if requested != stored_hash:
             # Older manifests hashed Runtime fault controls as physical inputs.
             from astermind.builder.physical.network_inputs import materialize_network_input
-            if input_fingerprint(materialize_network_input(physical, base_dir)) != input_fingerprint(stored):
+            if input_fingerprint(materialize_network_input(physical, base_dir)) != stored_hash:
                 raise ValueError("物理配置与数据包不匹配，请返回第一步重新生成")
     return root, manifest, result
 

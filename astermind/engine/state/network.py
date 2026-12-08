@@ -44,7 +44,7 @@ class NetworkState:
             # Older datasets can omit optional settings that the current
             # schema writes explicitly. Compare the same parsed contract.
             if (prepared['trace_id'] != trace.trace_id
-                    or (saved != expected and physical_spec(NetworkSpec.from_value(prepared['network'])) != expected)):
+                    or (saved != expected and physical_spec(NetworkSpec.from_prepared(prepared['network'])) != expected)):
                 raise ValueError('physical dataset does not match trace/network configuration')
             if (any(p.sun_exclusion_angle_deg is not None for p in spec.link_profiles.values())
                     and prepared.get('sun_geometry_version') != SUN_GEOMETRY_VERSION):
@@ -340,6 +340,7 @@ class NetworkState:
         """Store only per-link changes; never copy the whole graph per event."""
         compile_start = self.start_s if from_s is None else from_s
         shared_drives = {} if self.pointing and self.pointing.shared_drives else None
+        session_drives = {}
         if shared_drives is not None and from_s is not None:
             # Replay observed history to restore the physical angle of each shared head at the boundary.
             from_s, compile_start = None, self.start_s
@@ -500,6 +501,10 @@ class NetworkState:
                 capture_start = t
                 if shared_drives is not None and selected_pair and old is None and edge["kind"] != "sgl":
                     capture_start = self.pointing.acquire_shared_heads(edge, selected_pair, t, shared_drives)
+                    if self.spec.dynamic_islsim_pointing_loss and profile.capacity_model == "islsim":
+                        drives = tuple(shared_drives.get(key) for key in self._device_keys(edge, selected_pair))
+                        if any(callable(drive) for drive in drives):
+                            session_drives.setdefault(link_id, {})[capture_start, selected_pair] = drives
                 states[link_id] = old or {
                     "setup_start_s": capture_start,
                     "ready_s": capture_start + profile.setup_time_s,
@@ -572,6 +577,11 @@ class NetworkState:
                 else:
                     history.append(record)
         for link_id, history in self.link_frames.items():
+            if self.pointing is not None and self.spec.dynamic_islsim_pointing_loss:
+                edge = self.edge_by_id[link_id]
+                history = self._pointing_budget_history(edge, history, compile_start, session_drives.get(link_id, {}))
+                self.link_frames[link_id] = history
+                all_times.update(row["time_s"] for row in history)
             for i, row in enumerate(history):
                 row["end_s"] = (
                     history[i + 1]["time_s"] if i + 1 < len(history) else self.end_s
@@ -592,6 +602,54 @@ class NetworkState:
         }
         ordered = sorted(all_times)
         self.frames = [{"time_s": a, "end_s": b} for a, b in itertools.pairwise(ordered)]
+
+    def _pointing_budget_history(self, edge, history, compile_start, session_drives):
+        """Attach sampled per-direction ISLSim budgets after terminal allocation."""
+        profile = self.spec.link_profiles[edge.get("profile_id", edge["kind"])]
+        if edge["kind"] == "sgl" or profile.capacity_model != "islsim" or not self._uses_pointing(edge):
+            return history
+        static_error = profile.islsim_config["channel"]["pointing_error_rad"]
+        times = set(self.environment_times)
+        if not self.pointing.sample_hold or session_drives:
+            times.update(self.pointing.times)
+            for node in (edge["endpoint_a"], edge["endpoint_b"]):
+                times.update(self.pointing.command_times.get(node, ()))
+        times = sorted(float(t) for t in times)
+        evaluations, result = {}, []
+        for i, row in enumerate(history):
+            start = row["time_s"]
+            pair = row.get("terminal_pair")
+            if start < compile_start or row["state"] != "UP" or not pair:
+                result.append(row)
+                continue
+            stop = history[i + 1]["time_s"] if i + 1 < len(history) else self.end_s
+            key = row["setup_start_s"], tuple(pair)
+            if key not in evaluations:
+                evaluations[key] = self.pointing.transmit_residuals(
+                    edge, pair, session_drives.get(key, (None, None))
+                )
+            evaluate = evaluations[key]
+            previous = None
+            for at in (start, *times[bisect.bisect_right(times, start):bisect.bisect_left(times, stop)]):
+                residuals = evaluate(at)
+                distance = self.distance(edge, at)
+                inputs = (distance, profile.bandwidth_at(at), residuals)
+                if inputs == previous:
+                    continue
+                previous = inputs
+                budgets = {}
+                for source, residual_urad in residuals.items():
+                    error_rad = max(static_error, residual_urad * 1e-6)
+                    budget = self._budget_attributes(
+                        profile, distance, at, pointing_error_rad=error_rad
+                    )
+                    budgets[source] = {**budget, "pointing_error_rad": error_rad,
+                                       "terminal_residual_urad": residual_urad}
+                if budgets:
+                    result.append({**row, "time_s": at, "pointing_budgets": budgets})
+                elif at == start or "pointing_budgets" in result[-1]:
+                    result.append({**row, "time_s": at})
+        return result
 
     @staticmethod
     def _device_keys(edge, pair):
@@ -746,6 +804,22 @@ class NetworkState:
                              (edge['endpoint_b'], edge['endpoint_a']))]
 
     def directional_attributes(self, edge, source, target, time_s):
+        # Dynamic budgets belong to the selected terminal pair. The link
+        # history carries them in both live and prepared network datasets.
+        if (edge['kind'] != 'sgl' and time_s < self.end_s
+                and getattr(self.spec, 'dynamic_islsim_pointing_loss', False)):
+            link_id = edge['link_id']
+            times = getattr(self, 'link_times', {}).get(link_id, ())
+            index = bisect.bisect_right(times, time_s) - 1
+            if index >= 0:
+                row = self.link_frames[link_id][index]
+                budget = row.get('pointing_budgets', {}).get(source)
+                if budget is not None:
+                    return self._limit_directional_budget(edge, source, target, dict(budget))
+        return self._nominal_directional_attributes(edge, source, target, time_s)
+
+    def _nominal_directional_attributes(self, edge, source, target, time_s):
+        """Candidate capacity before a transmit head has been allocated."""
         if self.physical_attributes is not None and edge['link_id'] not in self.added_edge_ids:
             row = self.physical_attributes.direction_at(edge['link_id'], self._attribute_time(edge, time_s), source, target)
             return {k: v for k, v in row.items() if k not in {'source_node_id', 'target_node_id', 'shared_pools'}}
@@ -758,18 +832,26 @@ class NetworkState:
                         'capacity_model': profile.capacity_model, 'rate_scope': 'per_direction',
                         'budget_evaluated': False}
         result = self._budget_attributes(profile, self.distance(edge, time_s), time_s)
+        return self._limit_directional_budget(edge, source, target, result)
+
+    def _limit_directional_budget(self, edge, source, target, result):
         pools = hop_pools(self.nodes, source, target)
         result['bandwidth_bps'] = min([result['bandwidth_bps']] +
                                      [self.pool_capacities[k] for k in pools] +
                                      self.optical_limits(edge))
         return result
 
-    def _budget_attributes(self, profile, distance, time_s):
+    def _budget_attributes(self, profile, distance, time_s, *, pointing_error_rad=None):
         cached = getattr(self, '_last_budget', None)
-        if cached is None or cached[0] is not profile or cached[1:3] != (distance, time_s):
-            cached = profile, distance, time_s, profile.attributes(distance, time_s)
+        key = distance, time_s, pointing_error_rad
+        if cached is None or cached[0] is not profile or cached[1] != key:
+            if pointing_error_rad is None:
+                result = profile.attributes(distance, time_s)
+            else:
+                result = profile.attributes(distance, time_s, pointing_error_rad=pointing_error_rad)
+            cached = profile, key, result
             self._last_budget = cached
-        return dict(cached[3])
+        return dict(cached[2])
 
     def optical_limits(self, edge):
         return [self.nodes[n].optical_terminal_bandwidth_bps for n in (edge['endpoint_a'], edge['endpoint_b'])

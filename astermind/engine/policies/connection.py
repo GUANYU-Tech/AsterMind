@@ -210,8 +210,8 @@ def connection_priority(self, edge, t):
         score = -(edge['available_until_s']-t)
     elif edge['kind']=='cross_layer' and policy=='highest_capacity':
         a,b=edge['endpoint_a'],edge['endpoint_b']
-        score=-min(self.directional_attributes(edge,a,b,t)['bandwidth_bps'],
-                   self.directional_attributes(edge,b,a,t)['bandwidth_bps'])
+        score = -min(self._nominal_directional_attributes(edge, a, b, t)['bandwidth_bps'],
+                     self._nominal_directional_attributes(edge, b, a, t)['bandwidth_bps'])
     return (1.0 if edge.get('topology_patch') else 0.0,score,edge['distance_km'],edge['link_id'])
 
 

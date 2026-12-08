@@ -43,6 +43,7 @@ def snapshot_network_input(manifest, base_dir=".", *, bind_islsim=False):
     from astermind.engine import freeze_network_profiles
     if 'network' in result:
         result['network'] = freeze_network_profiles(result['network'], bind_islsim=bind_islsim)
+        result['network'].setdefault('dynamic_islsim_pointing_loss', True)
     if result.get('network', {}).get('optical_link_model') is not None:
         for shell in result.get('constellations', {}).get('communication_shells', ()):
             shell.pop('hardware_link_profiles', None)

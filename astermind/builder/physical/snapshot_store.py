@@ -97,7 +97,7 @@ class SnapshotSource(NetworkState):
 
             metadata = self.physical_attributes.metadata
             validate_stored_link_budgets(metadata["network"], self.edges)
-            stored_spec = NetworkSpec.from_value(metadata["network"])
+            stored_spec = NetworkSpec.from_prepared(metadata["network"])
             if physical_network_settings(initial_spec.to_dict()) != physical_network_settings(stored_spec.to_dict()):
                 self.close()
                 raise ValueError("offline frame data does not match runtime network configuration")

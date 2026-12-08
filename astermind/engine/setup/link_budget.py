@@ -8,14 +8,14 @@ C = 299792458.0
 K = 1.380649e-23
 
 
-def calculate_budget(profile, distance_km):
+def calculate_budget(profile, distance_km, *, pointing_error_rad: float | None = None):
     """Return the per-direction net bit rate before schedules and shared limits."""
     if not math.isfinite(distance_km) or distance_km < 0:
         raise ValueError("distance_km must be finite and nonnegative")
     p = profile
     if p.capacity_model == 'islsim':
         from astermind.engine.setup.islsim import calculate
-        return calculate(p, distance_km)
+        return calculate(p, distance_km, pointing_error_rad=pointing_error_rad)
     result = dict(capacity_model=p.capacity_model, snr_db=None, path_loss_db=None,
                   terminal_limit_bps=p.bandwidth_bps, rate_scope="per_direction",
                   parameter_sources=p.parameter_sources, assumptions=p.assumptions)
