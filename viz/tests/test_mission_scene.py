@@ -18,6 +18,18 @@ def request(operation="remote"):
 
 
 class MissionSceneTest(unittest.TestCase):
+    def test_editor_and_physical_input_use_the_selected_pointing_loss(self):
+        from astermind.builder.physical.network_inputs import snapshot_network_input
+
+        data = definition()
+        self.assertIs(data.pop("dynamic_islsim_pointing_loss"), True)
+        default = MissionScene.model_validate(data).manifest()
+        self.assertIs(default["network"].pop("dynamic_islsim_pointing_loss"), True)
+        self.assertIs(snapshot_network_input(default)["network"]["dynamic_islsim_pointing_loss"], True)
+        data["dynamic_islsim_pointing_loss"] = False
+        disabled = MissionScene.model_validate(data).manifest()
+        self.assertIs(snapshot_network_input(disabled)["network"]["dynamic_islsim_pointing_loss"], False)
+
     def test_template_and_individual_installations_build_the_physical_network(self):
         data = definition()
         shell = data["shells"][0]
@@ -34,6 +46,7 @@ class MissionSceneTest(unittest.TestCase):
 
     def test_fault_replay_keeps_custom_definition_and_target_based_assignment(self):
         data = definition()
+        data["dynamic_islsim_pointing_loss"] = False
         with tempfile.TemporaryDirectory() as folder, patch.object(photo_records,"RUNTIME",Path(folder)):
             source = photo_batch.save(dict(scenario="custom",definition=data,requests=[request()]))
             self.assertEqual(source["counts"],{"received":1})
@@ -41,11 +54,12 @@ class MissionSceneTest(unittest.TestCase):
             self.assertEqual((cmd["satellite"],cmd["compute_satellite"]),("EO-01-01","CPU-01-01"))
             self.assertNotEqual(tuple(cmd["yaw_pitch_roll_deg"]),(0,0,0))
             replay = photo_batch.inject(dict(batch=source["id"],fault=dict(target_type="node",
-                target_id="Shanghai-RX",start_s=90,end_s=180)))
+                target_id="Shanghai-RX",start_s=90.25,end_s=179.75)))
             self.assertEqual(replay["definition"],source["definition"])
+            self.assertIs(replay["dynamic_islsim_pointing_loss"], False)
             self.assertEqual(replay["counts"],{"failed":1})
             self.assertEqual([(e["kind"], e["time_s"]) for e in replay["fault_events"]],
-                             [("fault_injected",90),("fault_restored",180)])
+                             [("fault_injected",90.25),("fault_restored",179.75)])
             self.assertEqual({r["kind"] for r in photo_records.mission_catalog()},{"custom","fault"})
 
     def test_missing_camera_rejects_request(self):

@@ -19,6 +19,7 @@ const active=computed(()=>requests.value[selected.value])
 const siteIds=computed(()=>data.value?.stations.map(s=>s.ingress_id)??[])
 const definition=computed<Definition>(()=>({
   duration_s:data.value!.duration_s,step_s:data.value!.step_s,stations:data.value!.stations,
+  dynamic_islsim_pointing_loss:data.value!.dynamic_islsim_pointing_loss,
   shells:data.value!.shells.filter(s=>enabled.value[s.kind]).map(s=>{
     const ids=new Set(members(s))
     return {...s,overrides:Object.fromEntries(Object.entries(s.overrides).filter(([id])=>ids.has(id)))}
@@ -93,6 +94,7 @@ onMounted(load)
 <div v-show="pane==='fleet'" data-pane="fleet" class="editor-stack"><h2>{{tr('星座与设备','Constellations and devices')}}</h2>
 <div class="fields"><label>{{tr('仿真时长（秒）','Simulation duration (s)')}}<input type="number" min="1" required v-model.number="data.duration_s"></label>
 <label>{{tr('拓扑时间片（秒）','Topology step (s)')}}<input type="number" min="1" required v-model.number="data.step_s"></label></div>
+<label class="inline-check"><input type="checkbox" v-model="data.dynamic_islsim_pointing_loss">{{tr('将激光终端指向误差计入链路带宽','Apply laser terminal pointing loss to link bandwidth')}}</label>
 <ShellEditor :shells="data.shells" :catalog="data.device_catalog" :enabled="enabled"/>
 <div><button type="button" @click="pane='stations'">{{tr('配置地面站','Configure ground stations')}} →</button></div></div>
 <div v-show="pane==='stations'" data-pane="stations" class="editor-stack"><h2>{{tr('地面站','Ground stations')}}</h2>

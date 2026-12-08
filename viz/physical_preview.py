@@ -17,7 +17,7 @@ def load_state(folder):
     folder = Path(folder)
     manifest = json.loads((folder / 'materialized_input.json').read_text(encoding='utf-8'))
     trace = load_orbit_trace(folder / 'orbit_trace/trace_manifest.json')
-    return NetworkState(trace, NetworkSpec.from_value(manifest['network']), manifest['ground_ingresses'],
+    return NetworkState(trace, NetworkSpec.from_prepared(manifest['network']), manifest['ground_ingresses'],
                         physical_state=folder / 'physical_state.sqlite' if (folder / 'physical_state.sqlite').is_file() else None)
 
 

@@ -45,7 +45,7 @@ def prepare_physics(config, output_dir=None):
         concrete = json.loads(
             (root / "materialized_input.json").read_text(encoding="utf8")
         )
-        spec = NetworkSpec.from_value(
+        spec = NetworkSpec.from_prepared(
             {
                 **concrete["network"],
                 **config.runtime_network,

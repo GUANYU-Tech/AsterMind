@@ -61,7 +61,7 @@ def build_scene(
     concrete = json.loads(
         (root / "materialized_input.json").read_text(encoding="utf-8")
     )
-    spec = NetworkSpec.from_value(concrete["network"])
+    spec = NetworkSpec.from_prepared(concrete["network"])
     groups, grounds = defaultdict(list), []
     installed = {}
     for node in spec.nodes:

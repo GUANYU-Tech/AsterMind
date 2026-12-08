@@ -3,7 +3,7 @@ from dataclasses import asdict
 from itertools import product
 from typing import Annotated, Literal
 
-from pydantic import Field, FiniteFloat, model_validator
+from pydantic import Field, FiniteFloat, StrictBool, model_validator
 
 from astermind.builder.config.platform import InstalledDevice, read_platform
 from astermind.builder.orbit import walker_delta_elements
@@ -30,6 +30,7 @@ class Shell(Contract):
 class MissionScene(Contract):
     duration_s: Annotated[int, Field(gt=0)]
     step_s: Annotated[int, Field(gt=0)]
+    dynamic_islsim_pointing_loss: StrictBool = True
     shells: Annotated[tuple[Shell, ...], Field(min_length=1, max_length=3)]
     stations: Annotated[tuple[Sgp4GroundIngress, ...], Field(min_length=1)]
 
@@ -85,6 +86,7 @@ class MissionScene(Contract):
         return dict(schema_version="orbitserve.network_experiment.v1", elements=elements,
             time=dict(epoch_utc=EPOCH, duration_s=self.duration_s, step_s=self.step_s), ground_ingresses=sites,
             network=dict(nodes=nodes, ground_roles=["communication", "compute"],
+                dynamic_islsim_pointing_loss=self.dynamic_islsim_pointing_loss,
                 communication_topology="grid" if grid else "explicit", communication_grid_shape=grid,
                 explicit_pairs=list(product(imagers, relays)), link_profiles=dict(communication_isl=laser,
                     cross_layer=laser, sgl=dict(bandwidth_bps=2e6, setup_time_s=.1, max_distance_km=2500))))
@@ -98,7 +100,8 @@ def editor_defaults():
     compute = compute_platform("template")["devices"]
     devices = dict(remote_sensing=[camera, rf, gpu, storage, forward], compute=compute,
                    communication=[rf, forward, compute[1]])
-    return dict(duration_s=180, step_s=2, stations=[dict(STATION, min_elevation_deg=30)],
+    return dict(duration_s=180, step_s=2, dynamic_islsim_pointing_loss=True,
+        stations=[dict(STATION, min_elevation_deg=30)],
         station_catalog=stations(), device_catalog={d["kind"]: d for d in [camera, rf, gpu, storage, forward,
             dict(id="CPU",kind="cpu"),dict(id="SWITCH",kind="switch"),
             dict(id="SAR",kind="sar",mount=camera["mount"])]},
