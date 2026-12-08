@@ -2,13 +2,14 @@
 import {computed,nextTick,onMounted,ref,shallowRef,watch} from 'vue'
 import {asset,type Batch,type TracksModule,type Mission,type EventRow,type Scene} from './archive'
 import {useClock} from './clock'
-import {tr,label,stamp,nodeName} from './locale'
+import {tr,label,reasonText,stamp,nodeName} from './locale'
 import {formatThroughput} from './computeThroughput'
 import {activityForNode,pathNodes} from './nodeActivity'
 import NodeInspector from './NodeInspector.vue'
 import OrbitView from './OrbitView.vue'
 import FleetOverview from './FleetOverview.vue'
-import FaultPanel from './FaultPanel.vue'
+import FaultEvents from './FaultEvents.vue'
+import RunTiming from './RunTiming.vue'
 const p=defineProps<{batch:Batch}>()
 const query=new URLSearchParams(location.search)
 const {time,speed,playing,slow,seek,run,pause,inspect}=useClock(p.batch.duration_s)
@@ -42,6 +43,7 @@ const slowSegment=computed(()=>{
 const uploadBytes=computed(()=>firstAttempt.value.reduce((sum,s)=>sum+s.bytes*Math.min(1,Math.max(0,(time.value-s.start_s)/(s.end_s-s.start_s))),0))
 const log=computed(()=>mission.value?.observation.events??[])
 const original=computed(()=>mission.value?.observation.original)
+const imageSpec=computed(()=>original.value?.metadata??original.value)
 const imageBytes=computed(()=>original.value?.bytes??mission.value?.plan.command?.image_bytes??mission.value?.request.image_bytes)
 const tab=ref('events')
 watch(playing,value=>{if(!value)persist()})
@@ -95,12 +97,13 @@ function phase(m:Mission){
 }
 onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule}catch(e){error.value=String(e)}})
 </script>
-<template><div class="wrap replay"><div class="run-title"><div><a class="crumb" href="/v2/history">← {{tr('遥感运行记录','Observation runs')}}</a><h1>{{tr('遥感任务回放','Observation replay')}}</h1></div>
+<template><div class="wrap replay"><div class="run-title"><div><a class="crumb" href="/v1.1/history">← {{tr('遥感运行记录','Observation runs')}}</a><h1>{{tr('遥感任务回放','Observation replay')}}</h1></div>
 <div class="run-stats"><span><b>{{batch.missions.length}}</b>{{tr('请求','requests')}}</span><span class="mint"><b>{{batch.counts.received??0}}</b>{{tr('地面收齐','delivered')}}</span><span class="amber"><b>{{batch.counts.rejected??0}}</b>{{tr('排期拒绝','rejected')}}</span><span v-if="batch.counts.failed" class="fault-count"><b>{{batch.counts.failed}}</b>{{tr('执行失败','failed during execution')}}</span></div></div>
 <section class="transport card"><button class="play" :aria-label="playing?tr('暂停','Pause'):tr('播放','Play')" @click="playing?pause():run()">{{playing?'Ⅱ':'▶'}}</button><label class="clock">T + {{stamp(time)}} s</label>
 <input type="range" min="0" :max="batch.duration_s" step="any" :value="time" @input="jump(Number(($event.target as HTMLInputElement).value))" :aria-label="tr('仿真时刻','Simulation time')">
 <span class="duration">{{batch.duration_s}} s</span><select v-model.number="speed" :aria-label="tr('播放速度','Playback speed')"><option v-for="n in [0.25,1,4,16]" :value="n">{{n}}×</option></select></section>
-<FaultPanel :batch="batch" :scene="scene" :mission="mission" :node="node" :time="time" @seek="jump"/>
+<FaultEvents :batch="batch" :scene="scene" :task="selected" :time="time" @seek="jump"/>
+<RunTiming v-if="batch.phase_wall_s" :phases="batch.phase_wall_s" :total="batch.total_wall_s!" :rebuilds="batch.pointing_rebuilds??0"/>
 <p v-if="error" role="alert">{{error}}</p><div class="replay-grid" :class="{tracking:node}">
 <aside class="card queue"><div class="section-title"><h2>{{node?tr('关联请求','Related requests'):tr('请求','Requests')}}</h2><code>{{visible.length}}</code></div>
 <input type="search" v-model="search" :placeholder="tr('搜索请求 ID','Search request ID')" :aria-label="tr('搜索请求','Search requests')">
@@ -110,12 +113,14 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <NodeInspector v-if="nodePanel&&scene" :key="node" :node="node" :scene="scene" :activity="activity" :time="time" @release="follow('')" @open="select" @seek="jumpOnNode"/>
 <section v-else-if="mission" class="card inspector"><button v-if="node" class="back-node" @click="nodePanel=true;persist()">← {{name(node)}}</button><div class="section-title"><h2>{{mission.request.id}}</h2><span class="status" :data-phase="phase(mission)">{{label(phase(mission))}}</span></div>
 <div class="tabs"><button :aria-pressed="tab==='events'" @click="tab='events'">{{tr('执行时间线','Event log')}}</button><button :aria-pressed="tab==='info'" @click="tab='info'">{{tr('任务信息','Request details')}}</button></div>
-<div v-if="tab==='events'"><p class="reject" v-if="mission.plan.reason">{{label(mission.plan.reason)}} <small>{{mission.plan.blocking_tasks?.join(', ')}}</small></p>
+<div v-if="tab==='events'"><p class="reject" v-if="mission.plan.reason">{{reasonText(mission)}}</p>
 <button v-if="slowSegment" class="slow" @click="inspect(slowSegment.start,slowSegment.end)">{{slow?tr('上注慢放中','Slowing uplink'):tr('慢放指令上注','Slow uplink playback')}} ▷</button>
 <p v-if="slowSegment&&time>=slowSegment.start&&time<=slowSegment.end" class="uplink-progress">{{tr('本次上注已发送','Uplink sent')}} {{Math.floor(uploadBytes)}} / {{Math.round(firstAttempt.reduce((sum,s)=>sum+s.bytes,0))}} Byte</p>
-<ol class="events"><li v-for="(ev,i) in log" :key="i" :class="{future:ev.time_s>time,now:ev.time_s===time}"><button @click="at(ev)"><strong>{{label(ev.stage)}}</strong><time>{{stamp(ev.time_s)}} s</time><small v-if="ev.path||ev.bytes!==undefined||ev.device||ev.station">{{[pathNodes(ev.path).map(name).join(' → '),ev.device,ev.station&&name(ev.station),ev.bytes!==undefined?ev.bytes.toLocaleString()+' Byte':''].filter(Boolean).join(' · ')}}</small><small v-if="ev.storage">{{ev.storage.device_id}} · {{ev.storage.used_blocks}} / {{ev.storage.total_blocks}} {{tr('块已用','blocks used')}}</small><small v-if="ev.reason">{{label(ev.reason)}}</small></button></li></ol></div>
+<ol class="events"><li v-for="(ev,i) in log" :key="i" :class="{future:ev.time_s>time,now:ev.time_s===time}"><button @click="at(ev)"><strong>{{label(ev.stage)}}</strong><time>{{stamp(ev.time_s)}} s</time><small v-if="ev.path||ev.bytes!==undefined||ev.device||ev.station">{{[pathNodes(ev.path).map(name).join(' → '),ev.device,ev.station&&name(ev.station),ev.bytes!==undefined?ev.bytes.toLocaleString()+' Byte':''].filter(Boolean).join(' · ')}}</small><small v-if="ev.storage">{{ev.storage.device_id}} · {{ev.storage.used_blocks}} / {{ev.storage.total_blocks}} {{tr('块已用','blocks used')}}</small><small v-if="ev.reason">{{reasonText(mission,ev)}}</small></button></li></ol></div>
 <dl v-else class="details">
-<dt>{{tr('拍摄时刻','Requested exposure')}}</dt><dd>{{mission.request.capture_s}} s</dd>
+<dt>{{tr('拍摄时间要求','Requested exposure')}}</dt><dd>{{mission.request.capture_s}}<template v-if="mission.request.latest_capture_s!=null"> – {{mission.request.latest_capture_s}}</template> s</dd>
+<template v-if="mission.request.delivery_deadline_s!=null"><dt>{{tr('地面收齐截止','Ground receipt deadline')}}</dt><dd>{{mission.request.delivery_deadline_s}} s</dd></template>
+<template v-if="mission.plan.command?.capture_s!=null"><dt>{{tr('排定拍摄时刻','Scheduled exposure')}}</dt><dd>{{mission.plan.command.capture_s}} s</dd></template>
 <dt>{{tr('地面目标','Ground target')}}</dt><dd v-if="mission.request.target">{{mission.request.target.lat_deg}}°, {{mission.request.target.lon_deg}}°</dd><dd v-else>{{tr('归档请求指定了姿态角','Archived attitude command')}}</dd>
 <dt>{{tr('上注站 → 接收站','Uplink → delivery station')}}</dt><dd>{{name(mission.request.uplink_station??mission.request.ground_station)}} → {{name(mission.request.ground_station)}}</dd>
 <dt>{{tr('成像星 / 相机','Satellite / camera')}}</dt><dd>{{mission.plan.command?name(mission.plan.command.satellite):'—'}} / {{mission.plan.command?.camera??'—'}}</dd>
@@ -123,7 +128,8 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <dt>{{tr('任务需求','Task requirement')}}</dt><dd>{{label(mission.request.processing_demo?'demo_'+mission.request.processing_demo.method:mission.request.processing)}}</dd>
 <template v-if="mission.request.processing!=='raw'"><dt>{{tr('处理卫星','Processing satellite')}}</dt><dd>{{mission.plan.command?name(mission.plan.command.compute_satellite||mission.plan.command.satellite):'—'}}</dd></template>
 <dt>{{tr('原图大小','Original image size')}}</dt><dd>{{imageBytes==null?'—':imageBytes.toLocaleString()+' Byte'}}</dd>
-<template v-if="original?.width_pixels"><dt>{{tr('影像规格','Image specification')}}</dt><dd>{{original.width_pixels}} × {{original.height_pixels}} · {{original.bands}} {{tr('波段','bands')}} · {{original.bits_per_sample}} bit</dd></template>
+<template v-if="original?.metadata"><dt>{{tr('图像格式','Image format')}}</dt><dd>{{original.metadata.format}}</dd><dt>{{tr('像元数据 / 图像头','Pixel data / header')}}</dt><dd>{{original.metadata.data_bytes.toLocaleString()}} / {{original.metadata_bytes}} Byte</dd></template>
+<template v-if="imageSpec?.width_pixels"><dt>{{tr('影像规格','Image specification')}}</dt><dd>{{imageSpec.width_pixels}} × {{imageSpec.height_pixels}} · {{imageSpec.bands}} {{tr('波段','bands')}} · {{imageSpec.bits_per_sample}} bit</dd></template>
 <template v-if="mission.observation.product?.processing_method">
 <dt>{{mission.request.processing_demo?.duration_s?tr('每幅图处理时间','Processing time per image'):tr('计算耗时（估算）','Estimated compute time')}}</dt><dd>{{stamp(mission.observation.product.estimated_duration_s??0)}} s<template v-if="mission.observation.product.effective_gops !== undefined"> · {{formatThroughput(mission.observation.product.effective_gops)}}</template></dd>
 <dt>{{tr('回传结果','Delivered result')}}</dt><dd>{{label('demo_result_'+mission.observation.product.result_type)}} · {{mission.observation.product.bytes.toLocaleString()}} Byte</dd>

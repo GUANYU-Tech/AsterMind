@@ -19,7 +19,8 @@ async function refresh(){
 function when(value:string){return new Date(value).toLocaleString(en.value?'en':'zh-CN')}
 onMounted(refresh)
 </script>
-<template><div class="wrap mission-page"><div class="section-title"><h1>{{tr('遥感运行记录','Observation run history')}}</h1><a class="cta" href="/v2/tasks">{{tr('新建任务','New run')}}</a></div>
+<template><div class="wrap mission-page"><div class="section-title"><h1>{{tr('遥感运行记录','Observation run history')}}</h1><a class="cta" href="/v1.1/tasks">{{tr('新建任务','New run')}}</a></div>
+<p class="subtle">{{tr('保留最近 5 次运行，较早的记录和回放会自动清除。','The latest 5 runs are kept. Older records and replays are deleted automatically.')}}</p>
 <div class="history-filters"><select v-model="kind" :aria-label="tr('场景类型','Scenario type')"><option value="all">{{tr('全部场景','All scenarios')}}</option><option v-for="(text,id) in kinds" :key="id" :value="id">{{tr(...text)}}</option></select>
 <input v-model="query" type="search" :placeholder="tr('查找运行编号','Find run ID')" :aria-label="tr('查找运行编号','Find run ID')">
 <button :disabled="loading" @click="refresh">{{tr('刷新','Refresh')}}</button></div>

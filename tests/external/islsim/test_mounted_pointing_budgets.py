@@ -79,6 +79,34 @@ def image_arrival(network):
 
 @skipUnless(find_spec("Basilisk"), "requires the attitude extra")
 class MountedPointingBudgetTests(TestCase):
+    def test_attitude_budget_update_preserves_lock_and_matches_full_reallocation(self):
+        from scipy.spatial.transform import Rotation
+        from astermind.builder.config.platform import Attitude
+        from astermind.engine.state.pointing_update import install_sequence, publish
+
+        trace, spec, gateways = image_scenario()
+        net, reference = (NetworkState(trace, spec, gateways) for _ in range(2))
+        edge = net.edge_by_id[ISL]
+        attitude = Attitude(mode="sequence", samples=[dict(time_s=t,
+            quaternion_xyzw=Rotation.from_euler("y", degrees, degrees=True).as_quat())
+            for t, degrees in ((0, 0), (.5, 0), (1.5, -.00017), (2, -.00017), (3, 0))])
+        baseline = net.directional_attributes(edge, IMAGER, RELAY, 1.)
+        events = list(net.events)
+        gates, budgets, count = install_sequence(net, IMAGER, attitude, .25)
+        self.assertEqual((gates, budgets, count), (set(), {ISL}, 1))
+        self.assertEqual(publish(net, gates, budgets, .25), {ISL})
+        self.assertEqual(net.events, events)
+        self.assertEqual(net.link_at(ISL, 6.)["setup_start_s"], 0.)
+        updated = net.directional_attributes(edge, IMAGER, RELAY, 1.)
+        self.assertNotEqual(updated["snr_db"], baseline["snr_db"])
+        self.assertNotEqual(updated["budget_bandwidth_bps"], baseline["budget_bandwidth_bps"])
+        reference.pointing.set_sequence(IMAGER, attitude)
+        reference._compile(from_s=.25)
+        for at in set(net.link_times[ISL]) | set(reference.link_times[ISL]):
+            for source, target in ((IMAGER, RELAY), (RELAY, IMAGER)):
+                self.assertEqual(net.directional_attributes(edge, source, target, at),
+                                 reference.directional_attributes(edge, source, target, at))
+
     def test_rf_fault_recompiles_ranked_cross_layer_link_at_capacity_boundary(self):
         trace, base, gateways = image_scenario()
         optical = replace(base.link_profiles["communication_isl"], capacity_schedule=((1.5, .8),))

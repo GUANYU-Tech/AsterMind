@@ -2,6 +2,7 @@
 
 
 from math import ceil
+from .photo_format import image_content
 
 
 def estimate_processing(task, input_bytes, device):
@@ -17,6 +18,16 @@ def estimate_processing(task, input_bytes, device):
         return profile.duration_s, profile.result_bytes, profile.result_type
     divisor = 2 if task.processing == "remote" else 5
     return input_bytes / task.processing_bytes_s, (input_bytes + divisor - 1) // divisor, "image"
+
+
+def processing_output(task, metadata, device):
+    duration, size, kind = estimate_processing(task, metadata["data_bytes"], device)
+    if kind == "image":
+        # The current processing models predict payload size, not an actual file codec.
+        content = image_content("simulated-image", size)
+    else:
+        content = {"bytes": size}
+    return duration, dict(result_type=kind, **content)
 
 
 def deliver_photo(runtime, task, row, raw, source, ground, record, store):
@@ -42,6 +53,10 @@ def deliver_photo(runtime, task, row, raw, source, ground, record, store):
         details = dict(product_id=product["id"], bytes=product["bytes"], satellite=owner)
         record("awaiting_downlink", **details)
         def received():
+            if task.delivery_deadline_s is not None and sim.loop.now_s > task.delivery_deadline_s:
+                record("received_late", **details)
+                failed("delivery_deadline_missed")
+                return
             row["status"] = "received"
             record("received", **details)
             unlock_original()
@@ -73,7 +88,7 @@ def deliver_photo(runtime, task, row, raw, source, ground, record, store):
         now = sim.loop.now_s
         key = (owner, device.id)
         start = max(now, runtime.gpu_free.get(key, 0.))
-        duration, result_bytes, result_type = estimate_processing(task, raw["bytes"], device)
+        duration, content = processing_output(task, raw["metadata"], device)
         end = start + duration
         if end > horizon:
             failed("processing_exceeds_horizon")
@@ -88,7 +103,7 @@ def deliver_photo(runtime, task, row, raw, source, ground, record, store):
             record("processor_wait", **details)
         def finish():
             product = dict(id=task.id + "/" + task.processing, original_image_id=raw["id"], satellite=owner,
-                           processing=task.processing, bytes=result_bytes, result_type=result_type)
+                           processing=task.processing, **content)
             if task.processing_demo:
                 product.update(processing_method=task.processing_demo.method, estimated_duration_s=duration)
                 if task.processing_demo.duration_s is None:

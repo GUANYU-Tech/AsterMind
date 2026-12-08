@@ -88,7 +88,7 @@ class PhotoCommand(Contract):
     submitted_s: Annotated[FiniteFloat, Field(ge=0)] = 0
     capture_s: Annotated[FiniteFloat, Field(gt=0)]
     yaw_pitch_roll_deg: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
-    image_bytes: ImageBytes | None = None  # Size override for older scenarios.
+    delivery_deadline_s: Annotated[FiniteFloat, Field(gt=0)] | None = None
     processing: Literal["raw", "crop", "compress", "local", "remote"] = "raw"
     processing_profile: PhotoProcessingProfile | None = None
     processing_demo: PhotoProcessingDemo | None = None
@@ -105,6 +105,8 @@ class PhotoCommand(Contract):
     def check_submission(self):
         if self.submitted_s > self.capture_s:
             raise ValueError("the request must be submitted by the capture time")
+        if self.delivery_deadline_s is not None and self.delivery_deadline_s < self.capture_s:
+            raise ValueError("delivery deadline precedes the earliest exposure")
         if self.processing_profile and self.processing_demo:
             raise ValueError("choose one processing model")
         if self.processing_profile and self.processing != "remote":

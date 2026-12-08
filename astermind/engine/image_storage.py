@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
+import heapq
 
 
 @dataclass
@@ -9,6 +10,31 @@ class StoredImage:
     record: dict
     extents: list[tuple[int, int]]
     pinned: bool = True
+
+
+@dataclass(frozen=True)
+class ImageBooking:
+    task_id: str
+    capture_s: float
+    unlock_s: float
+    size: int
+
+
+def storage_conflict(devices, bookings: list[ImageBooking], candidate: ImageBooking) -> set[str] | None:
+    """Return None on admission, or blocking task IDs (possibly empty) on failure."""
+    disks = [ImageStorage(d) for d in devices]
+    pending = []
+    for job in sorted((*bookings, candidate), key=lambda b: (b.capture_s, b.task_id)):
+        while pending and pending[0][0] <= job.capture_s:
+            _, identity, disk = heapq.heappop(pending)
+            disk.unlock(identity)
+        image = dict(id=job.task_id, bytes=job.size)
+        disk = next((d for d in disks if d.write(image)), None)
+        if disk is None:
+            blockers = {identity for _, identity, d in pending if job.size <= d.total_blocks * d.block_size_bytes}
+            return (blockers | {job.task_id}) - {candidate.task_id}
+        heapq.heappush(pending, (job.unlock_s, job.task_id, disk))
+    return None
 
 
 class ImageStorage:

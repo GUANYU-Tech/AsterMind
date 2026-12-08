@@ -184,8 +184,8 @@ function mode(){
     $('runPass').textContent=fixed?'提交拍摄任务':'重新预演';
 }
 $('missionMode').onchange=()=>{invalidate();mode();};
-for(const key of ['craft','targetLat','targetLon','processing','captureTime','imageBytes','yaw','pitch','roll','photoProcessing',
-    'nextTime','nextBytes','nextYaw','nextPitch','nextRoll','nextProcessing'])$(key).addEventListener('input',invalidate);
+for(const key of ['craft','targetLat','targetLon','processing','captureTime','yaw','pitch','roll','photoProcessing',
+    'nextTime','nextYaw','nextPitch','nextRoll','nextProcessing'])$(key).addEventListener('input',invalidate);
 $('withNext').onchange=()=>{invalidate();mode();};
 $('sequenceFile').onchange=async()=>{
     const file=$('sequenceFile').files[0];if(!file)return;
@@ -214,11 +214,11 @@ async function run(){
         if($('craft').value!=='')config.platform=library[Number($('craft').value)];
         if(fixed)config.fixed_photo={satellite:config.platform?.id||'SW-EO-01',
             camera:config.platform?.devices.find(d=>d.kind==='camera').id||'PAN-1',ground_station:'Shanghai-RX',
-            capture_s:$('captureTime').valueAsNumber,image_bytes:$('imageBytes').valueAsNumber,
+            capture_s:$('captureTime').valueAsNumber,
             yaw_pitch_roll_deg:['yaw','pitch','roll'].map(id=>$(id).valueAsNumber),processing:$('photoProcessing').value};
         else if(samples)config.samples=samples;
         if(fixed&&$('withNext').checked)config.next_photo={...config.fixed_photo,capture_s:$('nextTime').valueAsNumber,
-            image_bytes:$('nextBytes').valueAsNumber,yaw_pitch_roll_deg:['nextYaw','nextPitch','nextRoll'].map(id=>$(id).valueAsNumber),
+            yaw_pitch_roll_deg:['nextYaw','nextPitch','nextRoll'].map(id=>$(id).valueAsNumber),
             processing:$('nextProcessing').value};
         for(const task of [config.fixed_photo,config.next_photo])if(task?.processing==='remote')task.compute_satellite='SW-CPU-01';
         const response=await fetch('/observation/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});
@@ -231,7 +231,8 @@ async function run(){
 function updateIdentity(){
     $('lookupId').value=data.task.id;
     const received=data.observation.events.find(e=>e.stage==='received');
-    $('lookupStatus').textContent=[data.task.satellite,data.task.camera,'原图 '+data.task.image_bytes+' Byte',
+    const bytes=data.observation.original?.bytes??data.task.image_bytes;
+    $('lookupStatus').textContent=[data.task.satellite,data.task.camera,bytes==null?'原图按相机规格计算':'原图 '+bytes+' Byte',
         operations[data.task.processing]||'原图直传',received?'地面收齐 '+data.observation.product.bytes+' Byte':stages[data.observation.status]].join(' · ');
     const query=new URLSearchParams({mode:'fixed',task:data.task.id});
     if(data.batch_id)query.set('batch',data.batch_id);
@@ -273,10 +274,10 @@ async function lookup(){
         if(!response.ok)throw Error(d.error||'未找到该任务 ID');
         const first=d.missions?.[0].task||d.task,second=d.missions?.[1]?.task;
         $('missionMode').value='fixed';$('withNext').checked=Boolean(second);mode();
-        $('captureTime').value=first.capture_s;$('imageBytes').value=first.image_bytes;$('photoProcessing').value=first.processing||'raw';
+        $('captureTime').value=first.capture_s;$('photoProcessing').value=first.processing||'raw';
         ['yaw','pitch','roll'].forEach((id,i)=>$(id).value=first.yaw_pitch_roll_deg[i]);
         if(second){
-            $('nextTime').value=second.capture_s;$('nextBytes').value=second.image_bytes;$('nextProcessing').value=second.processing||'raw';
+            $('nextTime').value=second.capture_s;$('nextProcessing').value=second.processing||'raw';
             ['nextYaw','nextPitch','nextRoll'].forEach((id,i)=>$(id).value=second.yaw_pitch_roll_deg[i]);
         }
         if(d.task.satellite==='SW-EO-01')$('craft').value='';

@@ -1,6 +1,6 @@
 // English interface catalog. Numeric placeholders refer to values supplied by the scenario.
 export const phrases = {
-  "遥感仿真 V2 ↗": "Earth observation V2 ↗",
+  "遥感星座仿真 ↗": "Earth observation constellation simulation ↗",
   "遥感运行记录 ↗": "Observation run history ↗",
   "多请求调度": "Concurrent observation scheduling",
   "请求配置": "Configure requests",

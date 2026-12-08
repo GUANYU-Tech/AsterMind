@@ -81,7 +81,7 @@ def accept_pointing(runtime, task, sat):
         if (actual.inv() * candidate(min(t, candidate.times[-1]))).magnitude() > 1e-7:
             raise ValueError("attitude_conflict")
 
-    model.set_sequence(sat.id, sequence)
+    runtime.install_pointing(sat.id, sequence, now)
     runtime.body_commands[sat.id] = base, {item.id:item for item in tasks}
     physical = sim.physical
     runtime.pointing_changed(task.id, plans)

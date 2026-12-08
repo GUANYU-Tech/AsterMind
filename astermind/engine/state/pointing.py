@@ -238,6 +238,7 @@ class PointingModel:
         self.relative = {}
         self.initial_basis = {}
         self.command_times = {}
+        self.attitude_versions = {}
         for node, platform in self.platforms.items():
             if platform.attitude.mode == "sequence":
                 self.set_sequence(node, platform.attitude)
@@ -248,28 +249,59 @@ class PointingModel:
             self.relative[node] = rotation[0] if len(rotation) == 1 else Slerp(self.times, rotation)
             self.initial_basis[node] = self.earth(self.start).as_matrix().T @ self.orbit_basis(node, self.start)
         # Per-model caches avoid retaining previous scenes in a long-running server.
-        self.pose = lru_cache(maxsize=2048)(self._pose)
+        @lru_cache(maxsize=2048)
+        def pose(node, t, version):
+            return self._pose(node, t)
+        self.pose = lambda node, t: pose(node, t, self.attitude_versions.get(node, 0))
         if sample_hold or any(isinstance(d, LaserTerminal) and d.gimbal for p in self.platforms.values()
                               for d in p.devices):
             self.sample_times = np.asarray(orbit_times) if sample_hold else np.minimum(self.times, self.end)
-            self.sampled_ports = lru_cache(maxsize=None)(self._sampled_ports)
-            self.gimbal_history = lru_cache(maxsize=None)(self._gimbal_history)
+            self.sampled_ports = self._attitude_cache(self._sampled_ports, (0,))
+            self.gimbal_history = self._attitude_cache(self._gimbal_history, (0, 2))
         if sample_hold:
-            self.sampled_options = lru_cache(maxsize=None)(self._sampled_options)
+            self.sampled_options = self._attitude_cache(self._sampled_options, (0, 1))
 
-    def set_sequence(self, node, attitude):
+    def _attitude_cache(self, build, node_indices):
+        # Keep one generation per key. Changing one satellite leaves its peers' other links warm.
+        entries = {}
+        def lookup(*args):
+            versions = tuple(self.attitude_versions.get(args[i], 0) for i in node_indices)
+            item = entries.get(args)
+            if item is None or item[0] != versions:
+                item = entries[args] = versions, build(*args)
+            return item[1]
+        return lookup
+
+    @staticmethod
+    def sequence_samples(attitude):
         keys = attitude.samples
         rotations = Rotation.from_quat([k.quaternion_xyzw for k in keys])
-        self.relative[node] = Slerp([k.time_s for k in keys], rotations)
         angles = np.degrees((rotations[:-1].inv() * rotations[1:]).magnitude())
-        self.command_times[node] = np.concatenate([np.linspace(a.time_s, b.time_s,
+        return np.concatenate([np.linspace(a.time_s, b.time_s,
             max(1, math.ceil(angle/2)), endpoint=False) for a,b,angle in zip(keys, keys[1:], angles)]
             + [[keys[-1].time_s]])
+
+    def set_sequence(self, node, attitude):
+        self.relative[node] = Slerp([s.time_s for s in attitude.samples],
+                                    Rotation.from_quat([s.quaternion_xyzw for s in attitude.samples]))
+        self.command_times[node] = self.sequence_samples(attitude)
         self.platforms[node] = self.platforms[node].model_copy(update={"attitude": attitude})
-        for name in ("pose", "sampled_ports", "sampled_options", "gimbal_history"):
-            cached = getattr(self, name, None)
-            if cached is not None:
-                cached.cache_clear()
+        self.attitude_versions[node] = self.attitude_versions.get(node, 0) + 1
+
+    def motion_span(self, node, attitude, now):
+        """Bound changed orbit-relative SLERP segments, including the angular-rate stencil."""
+        old = self.relative[node]
+        new = Slerp([s.time_s for s in attitude.samples],
+                    Rotation.from_quat([s.quaternion_xyzw for s in attitude.samples]))
+        knots = np.unique(np.clip([now, self.end, *getattr(old, "times", ()), *new.times], now, self.end))
+        if len(knots) < 2:
+            return None
+        probes = np.sort(np.r_[knots, (knots[:-1] + knots[1:]) / 2])
+        previous = old(np.minimum(probes, old.times[-1])) if isinstance(old, Slerp) else old
+        different = (previous.inv() * new(np.minimum(probes, new.times[-1]))).magnitude() != 0
+        changed = np.flatnonzero(different[:-2:2] | different[1::2] | different[2::2])
+        if len(changed):
+            return max(now, knots[changed[0]] - .01), min(self.end, knots[changed[-1]+1] + .01)
 
     def orbit_basis(self, node, t):
         position = self.orbits[node](t)
@@ -376,12 +408,19 @@ class PointingModel:
             i for i, dev in enumerate(devices)
             if isinstance(dev, LaserTerminal) and dev.gimbal is not None
         ]
+        fixed = {}
+        for i in tracked:
+            dev = devices[i]
+            if (drives[i] is None and dev.gimbal.continuous_azimuth and dev.gimbal.elevation_deg is None
+                    and all(math.isinf(rate) for rate in dev.gimbal.rates)):
+                fixed[nodes[i]] = float(fine_residual_urad(dev.fine_pointing, 0.))
+        tracked = [i for i in tracked if nodes[i] not in fixed]
         if not tracked:
-            return lambda t: {}
+            return lambda t: fixed
         def evaluate(t):
             sample = self.sample_times[bisect_right(self.sample_times, t) - 1] if self.sample_hold else t
             rays_at = {}
-            result = {}
+            result = dict(fixed)
             for i in tracked:
                 dev = devices[i]
                 other = devices[1 - i]
@@ -451,7 +490,9 @@ class PointingModel:
 
     def _sampled_ports(self, node, kind):
         """Aperture positions and body frames at every sample and its rate stencil."""
-        t = self.sample_times
+        return self._ports_at(node, kind, self.sample_times)
+
+    def _ports_at(self, node, kind, t):
         times = np.column_stack((t, np.maximum(self.start, t-.01), np.minimum(self.end, t+.01))).ravel()
         if node in self.ground:
             p = np.broadcast_to(self.ground[node], (len(t), 3, 3))
@@ -477,9 +518,11 @@ class PointingModel:
 
     def _sampled_options(self, a, b, kind, role_a, role_b):
         """Evaluate pairs across a complete discrete timeline once, including body occultation."""
-        ports = [[p for p in self.sampled_ports(n, kind) if self.port_matches(n, p[0], role)]
+        return self._options_at(a, b, kind, role_a, role_b, self.sample_times, self.sampled_ports)
+
+    def _options_at(self, a, b, kind, role_a, role_b, t, ports_for):
+        ports = [[p for p in ports_for(n, kind) if self.port_matches(n, p[0], role)]
                  for n, role in ((a, role_a), (b, role_b))]
-        t = self.sample_times
         dt = np.minimum(self.end, t+.01) - np.maximum(self.start, t-.01)
         capture = [[] for _ in t]
         track = [[] for _ in t]
@@ -500,7 +543,12 @@ class PointingModel:
                 lag = 0.
                 if self._follows_grid_peer(node, dev, role):
                     demand = np.column_stack(az_el(dev, direction))
-                    actual = gimbal_motion(dev.gimbal, demand, t)
+                    if t is self.sample_times:
+                        actual = gimbal_motion(dev.gimbal, demand, t)
+                    else:
+                        peer, other = (b, q[0]) if node == a else (a, p[0])
+                        actual = np.array([self.head_command(node, dev, peer, other.id if other else None,
+                                                             role, angles, at) for angles, at in zip(demand, t)])
                     lag = gimbal_error_urad(demand, actual)
                 cap, failures = terminal_limits(dev, self.platforms[node].body_radius_m,
                                                direction, rays[:, 1], rays[:, 2], dt, lag)
@@ -526,28 +574,55 @@ class PointingModel:
         demand = np.column_stack(az_el(dev, body))
         return gimbal_motion(dev.gimbal, demand, self.sample_times)
 
+    def probe_times(self, edge, start, end):
+        knots = [t for key in ("endpoint_a", "endpoint_b")
+                 for t in self.command_times.get(edge[key], ()) if start < t < end]
+        return np.unique([start, *self.times[np.searchsorted(self.times, start, side="right"):
+                                             np.searchsorted(self.times, end)], *knots, end])
+
+    def probe_options(self, edge, times, port_cache=None):
+        if self.sample_hold:
+            return [self.options(edge, t) for t in times]
+        times = np.asarray(times)
+        if len(times) > 1024:
+            return [row for chunk in np.array_split(times, math.ceil(len(times)/1024))
+                    for row in self.probe_options(edge, chunk)]
+        grid = times.tobytes() if port_cache is not None else None
+        def ports(node, kind):
+            if port_cache is None:
+                return self._ports_at(node, kind, times)
+            key = node, kind, self.attitude_versions.get(node, 0), grid
+            if key not in port_cache:
+                port_cache[key] = self._ports_at(node, kind, times)
+            return port_cache[key]
+        return self._options_at(edge["endpoint_a"], edge["endpoint_b"], "rf" if edge["kind"] == "sgl" else "laser",
+                                *edge.get("grid_ports", (None, None)), times, ports)
+
     def changes(self, edge, start, end):
         """Bracket changes of each terminal pair and refine observed crossings to 1 µs."""
-        def signature(t):
-            return self.options(edge, t)
-        lo = start
-        previous = signature(lo)
-        knots = {t for n in (edge["endpoint_a"],edge["endpoint_b"])
-                 for t in self.command_times.get(n,()) if start < t < end}
-        for hi in sorted(knots.union(self.times[(self.times > start) & (self.times < end)])) + [end]:
-            current = signature(hi)
+        times = self.probe_times(edge, start, end)
+        probes = self.probe_options(edge, times)
+        lo, previous = times[0], probes[0]
+        bounds, tests = [], []
+        for hi, current in zip(times[1:], probes[1:]):
             if current != previous:
                 # Different pairs can cross at different times in the same bracket.
                 for column in (0, 1):
                     for pair in set(previous[column]) ^ set(current[column]):
-                        left, right = lo, hi
-                        old = pair in previous[column]
-                        while right - left > 1e-6:
-                            mid = (left + right) / 2
-                            if (pair in signature(mid)[column]) == old:
-                                left = mid
-                            else:
-                                right = mid
-                        yield right
+                        bounds.append((lo, hi))
+                        tests.append((column, pair, pair in previous[column]))
                 yield hi
             lo, previous = hi, current
+        if bounds:
+            left, right = np.array(bounds).T
+            while (active := np.flatnonzero(right - left > 1e-6)).size:
+                mid = (left[active] + right[active]) / 2
+                unique, inverse = np.unique(mid, return_inverse=True)
+                values = self.probe_options(edge, unique)
+                for i, at, sample in zip(active, mid, inverse):
+                    column, pair, old = tests[i]
+                    if (pair in values[sample][column]) == old:
+                        left[i] = at
+                    else:
+                        right[i] = at
+            yield from right

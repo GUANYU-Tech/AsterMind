@@ -7,9 +7,11 @@ import ShellEditor from './ShellEditor.vue'
 import StationEditor from './StationEditor.vue'
 import DraftOutage from './DraftOutage.vue'
 import StorageSizeField from './StorageSizeField.vue'
+import presentation from './global-presentation.json'
 
 type Panel='fleet'|'stations'|'faults'|'requests'
 type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:number;lon:number;
+  windowed:boolean; deadline:number; latestExposure?:number|'';
   requirement:'raw'|'compress'|'vlm'; execution:'local'|'remote'; uplink_station:string;ground_station:string;
   compressOutput:'fixed'|'ratio'; compressedBytes?:number; compressionRatio:number; compressSeconds:number; textBytes:number}
 const panels:Record<Panel,[string,string]>={fleet:['星座与设备','Constellations and devices'],stations:['地面站','Ground stations'],
@@ -37,6 +39,7 @@ async function load(){
 function addRequest(){
   const key=++sequence,station=siteIds.value[0]
   requests.value.push({key,id:'OBS-'+String(key).padStart(3,'0'),submitted_s:0,capture_s:95,
+    windowed:false, deadline:data.value!.duration_s,
     uplink_station:station,ground_station:station,requirement:'raw',execution:'local',lat:30.274,lon:120.155,
     compressOutput:'fixed',compressedBytes:512_000,compressionRatio:4,compressSeconds:1,textBytes:512})
   selected.value=requests.value.length-1
@@ -49,23 +52,23 @@ watch(siteIds,(ids,previous)=>{
   }
 })
 function removeRequest(){requests.value.splice(selected.value,1);selected.value=Math.min(selected.value,requests.value.length-1)}
-function requestPayload({key,lat,lon,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,...fields}:Request){
+function requestPayload({key,lat,lon,windowed,deadline,latestExposure,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,...fields}:Request){
   const target={name:fields.id,lat_deg:lat,lon_deg:lon}
-  if(requirement==='raw')return {...fields,target,processing:'raw'}
+  const timing=windowed?{latest_capture_s:latestExposure||deadline,delivery_deadline_s:deadline}:{}
+  if(requirement==='raw')return {...fields,...timing,target,processing:'raw'}
   const processing_demo=requirement==='compress'
     ? {method:requirement,duration_s:compressSeconds,
       ...(compressOutput==='fixed'?{result_bytes:compressedBytes}:{reduction_ratio:compressionRatio})}
     : {method:requirement,result_bytes:textBytes}
-  return {...fields,target,processing:execution,processing_demo}
+  return {...fields,...timing,target,processing:execution,processing_demo}
 }
 function addFault(){faults.value.push({key:++sequence,target_type:'node',target_id:siteIds.value[0],start_s:0,end_s:definition.value.duration_s})}
 function fail(at:Panel,reason:string){pane.value=at;throw Error(reason)}
-async function run(example=false){
+async function run(body?:unknown){
   if(busy.value)return
   error.value=''
   try{
-    let body:unknown={demo:'global-photo-v1'}
-    if(!example){
+    if(body===undefined){
       const d=definition.value
       if(!enabled.value.communication)fail('fleet',tr('星地接入需要启用通信星座','Enable the relay constellation for ground access'))
       if(!enabled.value.remote_sensing)fail('fleet',tr('请启用遥感星座完成拍摄','Enable the imaging constellation to take photos'))
@@ -84,6 +87,10 @@ async function run(example=false){
           selected.value=i;fail('requests',tr('请检查请求编号、站点和拍摄时刻','Check the request ID, stations and exposure time'))
         }
         ids.add(r.id)
+        if(r.windowed&&(!(r.capture_s<=r.deadline&&r.deadline<=d.duration_s)||
+          (r.latestExposure!==undefined&&r.latestExposure!==''&&!(r.capture_s<=r.latestExposure&&r.latestExposure<=r.deadline)))){
+          selected.value=i;fail('requests',tr('请检查最早拍摄、最晚拍摄和交付截止的先后顺序','Check the exposure window and delivery deadline'))
+        }
         if(r.requirement!=='raw'&&r.execution==='remote'&&!enabled.value.compute){
           fail('fleet',tr('请选择遥感星处理或启用计算星座','Choose processing on the imaging satellite or enable the compute constellation'))
         }
@@ -114,7 +121,8 @@ onMounted(load)
 <div class="draft-list"><button v-for="(names,id) in panels" :key="id" type="button" :aria-pressed="pane===id" @click="pane=id">{{tr(...names)}}
   <span>{{id==='fleet'?definition.shells.length:id==='stations'?data.stations.length:id==='faults'?faults.length:requests.length}}</span></button></div>
 <p class="meta">{{definition.shells.map(s=>family(s.kind)+' × '+s.planes*s.satellites_per_plane).join(' · ')}}</p>
-<button type="button" @click="run(true)">{{tr('打开全球百请求示例','Open 100-request global example')}} ↗</button>
+<button type="button" @click="run(presentation)">{{tr('运行百请求交付演示','Run 100-request delivery demo')}} →</button>
+<button type="button" @click="run({demo:'global-photo-v1'})">{{tr('打开全球百请求示例','Open 100-request global example')}} ↗</button>
 </aside><section class="card mission-panel scenario-panel">
 <div v-show="pane==='fleet'" data-pane="fleet" class="editor-stack"><h2>{{tr('星座与设备','Constellations and devices')}}</h2>
 <div class="fields"><label>{{tr('仿真时长（秒）','Simulation duration (s)')}}<input type="number" min="1" required v-model.number="data.duration_s"></label>
@@ -137,7 +145,10 @@ onMounted(load)
 <label>{{tr('目标纬度（°）','Target latitude (°)')}}<input type="number" v-model.number="active.lat" required step="any" min="-90" max="90"></label>
 <label>{{tr('目标经度（°）','Target longitude (°)')}}<input type="number" v-model.number="active.lon" required step="any" min="-180" max="180"></label>
 <label>{{tr('提交时刻（秒）','Submission time (s)')}}<input type="number" v-model.number="active.submitted_s" required min="0" :max="active.capture_s" step="any"></label>
-<label>{{tr('拍摄时刻（秒）','Exposure time (s)')}}<input type="number" v-model.number="active.capture_s" required min="0.000001" :max="data.duration_s" step="any"></label>
+<label>{{tr('时间要求','Time requirement')}}<select v-model="active.windowed"><option :value="false">{{tr('定时拍摄','Fixed exposure')}}</option><option :value="true">{{tr('时段内完成并交付','Deliver within a time window')}}</option></select></label>
+<label>{{active.windowed?tr('最早拍摄（秒）','Earliest exposure (s)'):tr('拍摄时刻（秒）','Exposure time (s)')}}<input type="number" v-model.number="active.capture_s" required min="0.000001" :max="data.duration_s" step="any"></label>
+<template v-if="active.windowed"><label>{{tr('地面收齐截止（秒）','Ground receipt deadline (s)')}}<input type="number" v-model.number="active.deadline" required :min="active.capture_s" :max="data.duration_s" step="any"></label>
+<label>{{tr('最晚拍摄（可选，秒）','Latest exposure (optional, s)')}}<input type="number" v-model.number="active.latestExposure" :min="active.capture_s" :max="active.deadline" step="any"></label></template>
 <label>{{tr('上注站','Uplink station')}}<select v-model="active.uplink_station" required><option v-for="s in siteIds" :key="s">{{s}}</option></select></label>
 <label>{{tr('接收站','Receiving station')}}<select v-model="active.ground_station" required><option v-for="s in siteIds" :key="s">{{s}}</option></select></label>
 </div>
@@ -156,7 +167,7 @@ onMounted(load)
 <option value="fixed">{{tr('固定大小','Fixed size')}}</option>
 <option value="ratio">{{tr('固定比例','Fixed ratio')}}</option>
 </select></label>
-<StorageSizeField v-if="active.compressOutput==='fixed'" v-model="active.compressedBytes" :label="tr('压缩后大小','Compressed size')" :unit-label="tr('压缩后大小单位','Compressed size unit')"/>
+<StorageSizeField v-if="active.compressOutput==='fixed'" v-model="active.compressedBytes" :label="tr('压缩数据大小（另计图像头）','Compressed payload size (header added separately)')" :unit-label="tr('压缩后大小单位','Compressed size unit')"/>
 <label v-else>{{tr('压缩比（原图大小 ÷ 结果大小）','Compression ratio (original size ÷ output size)')}}<input v-model.number="active.compressionRatio" type="number" required min="1" step="any"></label>
 <label>{{tr('每幅图处理时间（秒）','Processing time per image (s)')}}<input v-model.number="active.compressSeconds" type="number" required min="0.000001" step="any"></label>
 </template>

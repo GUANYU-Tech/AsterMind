@@ -15,13 +15,13 @@ async function load(){
   try{batch.value=await getBatch(inReplay?new URLSearchParams(location.search).get('batch'):null)}
   catch(e){if(inReplay||!(e instanceof Error&&e.message==='404'))error.value=String(e)}
 }
-watchEffect(()=>{document.title=tr('遥感仿真 V2','Earth observation V2')+' · AsterMind'})
-onMounted(()=>{if(page==='v2'||inReplay)load()})
+watchEffect(()=>{document.title=tr('遥感星座仿真','Earth observation constellation simulation')+' · AsterMind'})
+onMounted(()=>{if(page==='v1.1'||inReplay)load()})
 </script>
 <template>
 <header class="mast"><div class="mast-inner">
-<a class="brand" href="/v2/" aria-label="AsterMind"><span class="orbit-icon" aria-hidden="true"></span>AsterMind</a>
-<nav :aria-label="tr('遥感导航','Observation navigation')"><a href="/v2/" :aria-current="page==='v2'?'page':undefined">{{tr('遥感仿真 V2','Observation V2')}}</a><a href="/v2/tasks" :aria-current="page==='tasks'?'page':undefined">{{tr('新建任务','New run')}}</a><a href="/v2/history" :aria-current="page==='history'?'page':undefined">{{tr('运行记录','Run history')}}</a></nav>
+<a class="brand" href="/v1.1/" aria-label="AsterMind"><span class="orbit-icon" aria-hidden="true"></span>AsterMind</a>
+<nav :aria-label="tr('遥感导航','Observation navigation')"><a href="/v1.1/" :aria-current="page==='v1.1'?'page':undefined">{{tr('遥感星座仿真','Earth observation constellation simulation')}}</a><a href="/v1.1/tasks" :aria-current="page==='tasks'?'page':undefined">{{tr('新建任务','New run')}}</a><a href="/v1.1/history" :aria-current="page==='history'?'page':undefined">{{tr('运行记录','Run history')}}</a></nav>
 <div class="util"><button @click="en=!en" :aria-label="tr('切换到英文','Switch to Chinese')">{{en?'中文':'EN'}}</button></div>
 </div></header>
 <main><MissionForm v-if="page==='tasks'"/><MissionHistory v-else-if="page==='history'"/><Home v-else-if="!inReplay" :batch="batch"/>

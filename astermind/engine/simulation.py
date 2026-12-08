@@ -488,10 +488,12 @@ class Simulation:
                     f"orbit:{at}",
                     lambda positions=positions: self.positions.update(positions),
                 )
+        events_started = time.perf_counter()
         if horizon_ns is None and not self.config.migrations and not observation_runtime:
             self.host.run(stop_when=lambda: self._remaining_requests == 0)
         else:
             self.host.run()
+        events_wall_s = time.perf_counter() - events_started
         self.migrations.close()
         if any(s["status"] not in {"completed", "failed"} for s in self.state.values()):
             if horizon_ns is None:
@@ -512,7 +514,9 @@ class Simulation:
         observations = observation_runtime.finish() if observation_runtime else {}
         if photo_plans:
             from astermind.engine.photo_audit import audit_photos
+            audit_started = time.perf_counter()
             audit = audit_photos(photo_plans, observations)
+            audit_wall_s = time.perf_counter() - audit_started
         return {
             "schema_version": 2,
             "status": "completed"
@@ -543,6 +547,10 @@ class Simulation:
             "environment": self.topology.environment_report,
             "final_positions_itrs_km": self.positions,
             "measurement": {
+                **({"photo_events_wall_s": events_wall_s, "photo_audit_wall_s": audit_wall_s,
+                    "photo_projection_wall_s": observation_runtime.projection_wall_s,
+                    "photo_projection_count": observation_runtime.projection_count,
+                    "photo_projection_updates": observation_runtime.projection_updates} if photo_plans else {}),
                 "runtime_startup_wall_s": self.startup_wall_s,
                 "startup_stages": self.startup_stages,
                 "cell_init_workers": self.cell_init_workers,

@@ -1,6 +1,7 @@
 """Check the recorded execution independently of the scheduler's reservations."""
 from collections import defaultdict
 from math import ceil
+from .photo_format import encode_image_header
 
 
 def audit_photos(plans, observations):
@@ -38,16 +39,34 @@ def audit_photos(plans, observations):
             e = next(e for e in events if e["stage"] == "processing")
             processors[e["satellite"], e["device"]].append((times["processing"], times["processed"], identity))
         if row["status"] == "received":
+            if task.get("delivery_deadline_s") is not None and times.get("received", float("inf")) > task["delivery_deadline_s"]:
+                issue("late_delivery_marked_successful")
             profile = task.get("processing_profile")
             demo = task.get("processing_demo")
-            if demo:
-                expected = (ceil(task["image_bytes"] / demo["reduction_ratio"])
+            original = row["original"]
+            meta = original["metadata"]
+            pixels = (meta["width_pixels"] * meta["height_pixels"] * meta["bands"] * meta["bits_per_sample"] + 7) // 8
+            if meta["data_bytes"] != pixels or original["bytes"] != task["image_bytes"]:
+                issue("wrong_original_size")
+            product = row["product"]
+            for item in (original, product):
+                if item and "metadata" in item:
+                    header = len(encode_image_header(item["metadata"]))
+                    if item["metadata_bytes"] != header or item["bytes"] != item["metadata"]["data_bytes"] + header:
+                        issue("wrong_image_header_size")
+                        break
+            if task["processing"] == "raw":
+                expected = pixels
+            elif demo:
+                expected = (ceil(pixels / demo["reduction_ratio"])
                             if demo.get("reduction_ratio") else demo["result_bytes"])
             elif profile:
                 expected = profile["result_bytes"]
             else:
                 divisor = {"raw": 1, "crop": 5, "compress": 5, "remote": 2}[task["processing"]]
-                expected = (task["image_bytes"] + divisor - 1) // divisor
+                expected = (pixels + divisor - 1) // divisor
+            if product:
+                expected += product.get("metadata_bytes", 0)
             delivered = sum(s["bytes"] for s in row["downlink_segments"])
             if "received" not in times or not row["product"] or row["product"]["bytes"] != expected or delivered + 1e-5 < expected:
                 issue("incomplete_delivery")

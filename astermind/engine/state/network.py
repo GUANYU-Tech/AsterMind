@@ -145,6 +145,7 @@ class NetworkState:
         self.manual_disabled_links = set()
         self.added_edge_ids = set()
         self.pointing = None
+        self.pat_crossings = prepared.get("pat_crossings", {}) if prepared else {}
         platforms = [n.platform for n in spec.nodes if n.platform is not None]
         if platforms:
             from .pointing import PointingModel
@@ -336,7 +337,7 @@ class NetworkState:
             return 'external_isl'
         return 'isl'
 
-    def _compile(self, from_s=None) -> None:
+    def _compile(self, from_s=None, *, reuse_crossings=()) -> None:
         """Store only per-link changes; never copy the whole graph per event."""
         compile_start = self.start_s if from_s is None else from_s
         shared_drives = {} if self.pointing and self.pointing.shared_drives else None
@@ -357,6 +358,8 @@ class NetworkState:
         self.edge_by_id = {edge["link_id"]: edge for edge in self.edges}
         self.allocation_checks = {"passed": True, "max_pool_usage": {}}
         queue = []
+        previous_crossings = self.pat_crossings
+        self.pat_crossings = {}
         # Prepare one edge at a time, retaining only changes of physical
         # eligibility, not edge_count × sample_count attribute dictionaries.
         base_times = self.environment_times
@@ -371,6 +374,9 @@ class NetworkState:
             profile = self.spec.link_profiles[edge.get("profile_id", edge["kind"])]
             windows = self.windows.get((edge["endpoint_a"], edge["endpoint_b"]), ())
             ticks = {compile_start, self.end_s}
+            cached = previous_crossings.get(link_id) if link_id in reuse_crossings else None
+            crossings = set(cached if cached is not None else
+                            (t for t in previous_crossings.get(link_id, ()) if t < compile_start))
             ticks.update(self.fault_boundaries)
             ticks.update(next((t for t in base_times if t > b), self.end_s)
                          for b in self.fault_boundaries)
@@ -378,8 +384,9 @@ class NetworkState:
                 low = max(self.start_s, float(window["start_s"]))
                 high = min(self.end_s, float(window["end_s"]))
                 ticks.update((low, high))
-                if self._uses_pointing(edge) and not self.pointing.sample_hold and max(low, compile_start) < high:
-                    ticks.update(self.pointing.changes(edge, max(low, compile_start), high))
+                if (cached is None and self._uses_pointing(edge) and not self.pointing.sample_hold
+                        and max(low, compile_start) < high):
+                    crossings.update(self.pointing.changes(edge, max(low, compile_start), high))
                 ticks.update(
                     base_times[
                         bisect.bisect_right(base_times, low) : bisect.bisect_left(
@@ -388,8 +395,20 @@ class NetworkState:
                     ]
                 )
             changes = []
-            for t in sorted(t for t in ticks if compile_start <= t < self.end_s):
-                attr = self._allocation_attributes(edge, t)
+            if self._uses_pointing(edge) and not self.pointing.sample_hold:
+                self.pat_crossings[link_id] = sorted(crossings)
+                ticks.update(crossings)
+            ticks = sorted(t for t in ticks if compile_start <= t < self.end_s)
+            attrs = [self._geometry_attributes(edge, t) for t in ticks]
+            if self._uses_pointing(edge):
+                visible = [t for t, attr in zip(ticks, attrs) if attr["reason"] is None]
+                if visible:
+                    options = iter(self.pointing.probe_options(edge, visible))
+                    for attr in attrs:
+                        if attr["reason"] is None:
+                            capture, track, reason = next(options)
+                            attr.update(capture=capture, track=track, reason=None if track else reason)
+            for t, attr in zip(ticks, attrs):
                 if not changes or any(changes[-1].get(k) != attr.get(k) for k in ("reason", "capture", "track")):
                     changes.append({"time_s": t, **attr})
             for i, attr in enumerate(changes):
@@ -437,7 +456,7 @@ class NetworkState:
                 for link_id, old in tuple(eligible.items()):
                     attr = {
                         **old,
-                        **self._allocation_attributes(self.edge_by_id[link_id], t),
+                        **self._geometry_attributes(self.edge_by_id[link_id], t),
                     }
                     eligible[link_id] = latest[link_id] = attr
             for link_id in list(states):
@@ -533,7 +552,8 @@ class NetworkState:
             for link_id in changed:
                 attr = {
                     **latest[link_id],
-                    **self._allocation_attributes(self.edge_by_id[link_id], t),
+                    **self._geometry_attributes(self.edge_by_id[link_id], t),
+                    "reason": latest[link_id]["reason"],
                 }
                 state = states.get(link_id)
                 capture = attr.pop("capture", None)
@@ -657,13 +677,6 @@ class NetworkState:
 
     def _uses_pointing(self, edge):
         return self.pointing and (edge["endpoint_a"] in self.pointing.platforms or edge["endpoint_b"] in self.pointing.platforms)
-
-    def _allocation_attributes(self, edge, t):
-        attr = self._geometry_attributes(edge, t)
-        if attr["reason"] is None and self._uses_pointing(edge):
-            capture, track, reason = self.pointing.options(edge, t)
-            return {**attr, "capture": capture, "track": track, "reason": None if track else reason}
-        return attr
 
     def _geometry_attributes(self, edge, time_s):
         if self.physical_attributes is not None and edge['link_id'] not in self.added_edge_ids:

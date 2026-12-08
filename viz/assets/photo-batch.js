@@ -5,11 +5,12 @@ const names = {submitted:'已提交',awaiting_uplink:'等待上注',uplink:'上�
     uplink_failed:'上注失败',uplink_retry:'重试上注',slewing:'转向拍摄姿态',settling:'姿态稳定中',captured:'原图就绪',
     returning:'开始回正',nadir:'恢复对地',awaiting_offload:'等待跨星传输',offload:'原图跨星传输',offload_retry:'重试跨星传输',
     input_received:'算力星收齐原图',processor_wait:'等待处理设备',processing:'处理中',processed:'处理结果就绪',
-    awaiting_downlink:'等待下传',downlink:'下传中',received:'地面收齐',failed:'执行失败',rejected:'排期拒绝'};
+    awaiting_downlink:'等待下传',downlink:'下传中',received:'地面收齐',received_late:'地面逾期收齐',failed:'执行失败',rejected:'排期拒绝'};
 const reasons = {attitude_conflict:'拍摄时刻或姿态机动冲突',uplink_late:'指令赶不上机动开始',no_uplink_window:'上注窗口不足',
     target_below_horizon:'目标不在候选星的可见范围',target_outside_camera:'曝光时相机未覆盖目标',
     no_offload_window:'跨星传输窗口不足',no_downlink_window:'回传窗口不足',no_compute_satellite:'没有可选算力星',
     outside_horizon:'拍摄时间超出场景',unknown_station:'目标站未配置',no_camera:'缺少可选相机',no_image_processor:'缺少图像处理设备',
+    no_image_storage:'拍摄卫星未配置星上存储',storage_full:'星上存储空间不足',delivery_deadline_missed:'无法在交付截止前收齐',
     processing_exceeds_horizon:'处理无法在场景结束前完成',horizon_end:'场景结束时仍未完成',attitude_unsettled:'拍摄时姿态未稳定'};
 const label = (map,k) => map[k] || k;
 const fmt = t => t == null ? '—' : Number(t).toFixed(3);
@@ -23,8 +24,7 @@ function addRow(r={}) {
     function field(key,title,value,type='text',optional=false) {
         const td=tr.insertCell(),input=el('input');
         input.type=type;input.name=key;input.value=value??'';input.required=!optional;input.setAttribute('aria-label',title);
-        if(type==='number'){input.min=key==='image_bytes'?1:0;input.step=key==='image_bytes'?'1':'any';}
-        if(key==='image_bytes')input.className='size';
+        if(type==='number'){input.min=0;input.step='any';}
         if(key.endsWith('_station'))input.setAttribute('list','stationChoices');
         if(key==='lat'||key==='lon'){input.min=key==='lat'?-90:-180;input.max=key==='lat'?90:180;}
         td.append(input);
@@ -34,7 +34,7 @@ function addRow(r={}) {
     field('latest_capture_s','最晚拍摄时刻',r.latest_capture_s,'number',true);
     const select=el('select');select.name='processing';select.setAttribute('aria-label','处理方式');
     Object.entries(operations).forEach(([k,v])=>select.add(new Option(v,k)));select.value=r.processing||'raw';tr.insertCell().append(select);
-    field('image_bytes','原图字节',r.image_bytes??1000003,'number');field('angles','偏航、俯仰、滚转',(r.yaw_pitch_roll_deg||[0,0,5]).join(', '));
+    field('angles','偏航、俯仰、滚转',(r.yaw_pitch_roll_deg||[0,0,5]).join(', '));
     const station=r.ground_station||batch?.stations?.[0]?.ingress_id||'Shanghai-RX';
     field('uplink_station','上注站',r.uplink_station||station);field('ground_station','回传站',station);
     field('lat','目标纬度',r.target?.lat_deg,'number',true);field('lon','目标经度',r.target?.lon_deg,'number',true);
@@ -46,8 +46,9 @@ function readRequests(){
         const get=k=>tr.querySelector('[name="'+k+'"]').value.trim(),angles=get('angles').split(/[,，\s]+/).map(Number);
         if(angles.length!==3 || !angles.every(Number.isFinite))throw Error('请填写三个姿态角');
         const r={...tr._base,id:get('id'),submitted_s:Number(get('submitted_s')),capture_s:Number(get('capture_s')),
-            processing:get('processing'),ground_station:get('ground_station'),uplink_station:get('uplink_station'),image_bytes:Number(get('image_bytes')),yaw_pitch_roll_deg:angles,
+            processing:get('processing'),ground_station:get('ground_station'),uplink_station:get('uplink_station'),yaw_pitch_roll_deg:angles,
             latest_capture_s:get('latest_capture_s')===''?null:Number(get('latest_capture_s'))};
+        delete r.image_bytes; // Archived requests are resubmitted using the installed camera.
         if(r.processing!=='remote')delete r.compute_candidates;
         const lat=get('lat'),lon=get('lon');
         if(Boolean(lat)!==Boolean(lon))throw Error('请同时填写目标纬度和经度');

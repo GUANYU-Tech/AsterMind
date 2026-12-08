@@ -23,18 +23,27 @@ class Handler(SceneHandler):
         self.end_headers(); self.wfile.write(data)
 
     def do_GET(self):
-        path=unquote(urlparse(self.path).path)
+        request_url=urlparse(self.path)
+        path=unquote(request_url.path)
         if not self.allowed_authority(): return self.respond({'error':'Host not allowed'},code=403)
         try:
             if path=='/health': return self.respond({'status':'ok',**identity()})
-            if path == '/v2' or path.startswith('/v2/'):
+            if request_url.path == '/v2' or request_url.path.startswith('/v2/'):
+                location = '/v1.1' + request_url.path.removeprefix('/v2')
+                if request_url.query:
+                    location += '?' + request_url.query
+                self.send_response(307)
+                self.send_header('Location', location)
+                self.end_headers()
+                return
+            if path == '/v1.1' or path.startswith('/v1.1/'):
                 root = VIZ / 'workbench-v2' / 'dist'
-                if path.rstrip('/') in ('/v2', '/v2/replay', '/v2/tasks', '/v2/history'):
+                if path.rstrip('/') in ('/v1.1', '/v1.1/replay', '/v1.1/tasks', '/v1.1/history'):
                     target = root / 'index.html'
                     if not target.is_file():
                         return self.respond({'detail': 'Build viz/workbench-v2 with pnpm run build'}, code=503)
-                elif path.startswith('/v2/assets/'):
-                    target = (root / path.removeprefix('/v2/')).resolve()
+                elif path.startswith('/v1.1/assets/'):
+                    target = (root / path.removeprefix('/v1.1/')).resolve()
                     if target.parent != root / 'assets' or not target.is_file() or target.suffix not in ('.css', '.js'):
                         return self.respond({'detail': 'Asset not found'}, code=404)
                 else:
@@ -157,6 +166,8 @@ def main():
         (WORKSPACE/'local/inputs'/name).mkdir(parents=True,exist_ok=True)
     (WORKSPACE/'local/results/network').mkdir(parents=True,exist_ok=True)
     server=ThreadingHTTPServer((args.host,args.port),Handler)
+    from viz.photo_records import initialize_history
+    initialize_history()
     server.allowed_hosts={f'localhost:{args.port}',f'127.0.0.1:{args.port}'}
     print(json.dumps(identity()),flush=True)
     print(f'Open http://localhost:{args.port}/',flush=True)

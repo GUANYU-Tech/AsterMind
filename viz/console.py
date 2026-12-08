@@ -733,9 +733,6 @@ class Handler(BaseHTTPRequestHandler):
                     from viz.photo_batch import global_demo
                     return self.respond(global_demo())
                 return self.respond(save(payload))
-            if self.path == '/photo-batch/fault-run':
-                from viz.photo_batch import inject
-                return self.respond(inject(payload))
             if self.path == '/attitude/simulate':
                 from viz.attitude_lab import simulate
                 return self.respond(simulate(payload))

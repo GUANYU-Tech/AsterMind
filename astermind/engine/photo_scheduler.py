@@ -3,8 +3,10 @@ from collections import Counter, defaultdict
 import math
 
 from astermind.builder.config.observation import FixedPhoto, PhotoCommand
+from astermind.engine.image_storage import ImageBooking, storage_conflict
 from astermind.engine.photo_pointing import PointingConflict, pointing_plan
-from astermind.engine.photo_processing import estimate_processing
+from astermind.engine.photo_format import raw_frame
+from astermind.engine.photo_processing import processing_output
 from astermind.engine.photo_target import target_angles
 from astermind.engine.state.network import NetworkUnavailable
 
@@ -46,31 +48,47 @@ def plan_photos(sim):
     horizon = min(physical.end_s, config.horizon_ns / 1e9)
     allocated, decisions, bodies = [], {}, defaultdict(list)
     device_bookings = defaultdict(list)
+    storage_devices = {sat: [d for d in p.devices if d.kind == "storage"] for sat, p in platforms.items()}
+    images = {(sat, d.id): raw_frame(d) for sat, p in platforms.items() for d in p.devices if d.kind == "camera"}
+    image_bookings = defaultdict(list)
+    processors = {sat: next((d for d in p.devices if d.kind in ("cpu", "gpu")), None)
+                  for sat, p in platforms.items()}
     reserved = physical.fork()
-    for command in config.observations:
-        if isinstance(command, FixedPhoto):
-            bodies[command.satellite].append(command)
 
-    def evaluate(command, owner, device):
+    def evaluate(command, owner, device, uplinks):
         sat = command.satellite
         motion = pointing_plan([*bodies[sat], command])
         # A new exposure must also leave sufficient lead time for previous bookings.
         for old in bodies[sat]:
             if old.id in decisions and decisions[old.id]["stages"]["uplink"]["end_s"] > motion[old.id]["slew_start_s"]:
                 raise PointingConflict(old.id, command.id)
-        forecast = reserved.fork()
-        stages = {}
-        stages["uplink"] = forecast_leg(forecast, "uplink", command.uplink_station or command.ground_station, sat,
-                                        command.submitted_s, command.command_bytes)
+        # All capture times and processing choices of this request share its command upload.
+        if sat not in uplinks:
+            network = reserved.fork()
+            try:
+                leg = forecast_leg(network, "uplink", command.uplink_station or command.ground_station, sat,
+                                   command.submitted_s, command.command_bytes)
+            except Unavailable:
+                uplinks[sat] = None
+                raise
+            uplinks[sat] = (network, leg)
+        if uplinks[sat] is None:
+            raise Unavailable("no_uplink_window")
+        network, leg = uplinks[sat]
+        stages = {"uplink": leg}
         if stages["uplink"]["end_s"] > motion[command.id]["slew_start_s"]:
             raise Unavailable("uplink_late")
         stages["capture"] = dict(start_s=command.capture_s, end_s=command.capture_s)
-        ready, size = command.capture_s, command.image_bytes
+        forecast = network.fork()
+        ready = command.capture_s
+        image = images[sat, command.camera]
+        size = image["bytes"]
         if command.processing == "remote":
             stages["offload"] = forecast_leg(forecast, "offload", sat, owner, ready, size)
             ready = stages["offload"]["end_s"]
         if device:
-            duration, size, _ = estimate_processing(command, size, device)
+            duration, output = processing_output(command, image["metadata"], device)
+            size = output["bytes"]
             start, ready = device_slot(device_bookings[owner, device.id], ready, duration)
             if ready >= horizon:
                 raise Unavailable("processing_exceeds_horizon")
@@ -78,18 +96,53 @@ def plan_photos(sim):
         stages["downlink"] = forecast_leg(forecast, "downlink", owner, command.ground_station, ready, size)
         if stages["downlink"]["end_s"] > horizon:
             raise Unavailable("no_downlink_window")
+        if command.delivery_deadline_s is not None and stages["downlink"]["end_s"] > command.delivery_deadline_s:
+            raise Unavailable("delivery_deadline_missed")
         return stages, forecast, motion
 
+    def book_processing(stages):
+        if "processing" in stages:
+            step = stages["processing"]
+            device_bookings[step["satellite"], step["device"]].append((step["start_s"], step["end_s"]))
+
+    # Preassigned commands run on the same devices as scheduled requests.
+    for fixed in sorted((t for t in config.observations if isinstance(t, FixedPhoto)), key=lambda t: (t.capture_s, t.id)):
+        sat = fixed.satellite
+        platform = platforms.get(sat)
+        camera = next((d for d in platform.devices if d.kind == "camera" and d.id == fixed.camera), None) if platform else None
+        if camera is None or fixed.ground_station not in config.ground_owners:
+            raise ValueError(f"{fixed.id}: unknown installed camera or receiving station")
+        task = fixed
+        owner = task.compute_satellite or sat
+        device = processors.get(owner) if task.processing != "raw" else None
+        if task.processing == "raw" or device:
+            stages = None
+            try:
+                stages, forecast, _ = evaluate(task, owner, device, {})
+            except (Unavailable, PointingConflict):
+                # Without a predictable delivery time the image may stay pinned.
+                unlock = horizon
+            else:
+                unlock = stages["downlink"]["end_s"]
+            booking = ImageBooking(task.id, task.capture_s, unlock, images[sat, camera.id]["bytes"])
+            if storage_conflict(storage_devices[sat], image_bookings[sat], booking) is None:
+                image_bookings[sat].append(booking)
+                if stages is not None:
+                    reserved = forecast
+                    book_processing(stages)
+        bodies[sat].append(task)
+
     for req in sorted(config.photo_requests, key=lambda r: (r.submitted_s, r.id)):
-        failures, blockers = Counter(), set()
+        failures, blockers = Counter(), defaultdict(set)
         cameras = [(p, d) for p in platforms.values()
                    if req.imaging_candidates is None or p.id in req.imaging_candidates
                    for d in p.devices if d.kind == "camera"]
-        processors = {p.id: next((d for d in p.devices if d.kind in ("cpu", "gpu")), None)
-                for p in platforms.values()}
         remote = sorted(p.id for p in platforms.values() if p.kind == "compute" and processors[p.id]
                         and (req.compute_candidates is None or p.id in req.compute_candidates))
         first, last = req.capture_s, min(req.latest_capture_s or req.capture_s, horizon)
+        if req.delivery_deadline_s is not None:
+            last = min(last, req.delivery_deadline_s)
+        uplinks = {}
         best = None
         if req.ground_station not in config.ground_owners or (req.uplink_station and req.uplink_station not in config.ground_owners):
             failures["unknown_station"] += 1
@@ -110,6 +163,11 @@ def plan_photos(sim):
                         if angles is None:
                             failures["target_below_horizon"] += 1
                             continue
+                    disks = storage_devices[sat]
+                    size = images[sat, camera.id]["bytes"]
+                    if not any(size <= (d.capacity_bytes // d.block_size_bytes) * d.block_size_bytes for d in disks):
+                        failures["storage_full" if disks else "no_image_storage"] += 1
+                        continue
                     owners = [n for n in remote if n != sat] if req.processing == "remote" else [sat]
                     if not owners:
                         failures["no_compute_satellite"] += 1
@@ -119,36 +177,42 @@ def plan_photos(sim):
                             failures["no_image_processor"] += 1
                             continue
                         command = FixedPhoto(**(fields | dict(capture_s=at, satellite=sat, camera=camera.id, yaw_pitch_roll_deg=angles,
-                                            image_bytes=req.image_bytes or camera.raw_image_bytes,
                                             compute_satellite=owner if req.processing == "remote" else None)))
                         try:
-                            stages, bookings, motion = evaluate(command, owner, device)
+                            stages, bookings, motion = evaluate(command, owner, device, uplinks)
                         except (Unavailable, PointingConflict) as exc:
                             reason = str(exc)
                             failures[reason] += 1
                             if isinstance(exc, PointingConflict):
-                                blockers.update(identity for identity in exc.tasks if identity != command.id)
+                                blockers[reason].update(identity for identity in exc.tasks if identity != command.id)
                             continue
-                        key = (stages["downlink"]["end_s"], sat, camera, owner)
+                        delivery = stages["downlink"]["end_s"]
+                        booking = ImageBooking(command.id, at, delivery, size)
+                        conflict = storage_conflict(disks, image_bookings[sat], booking)
+                        if conflict is not None:
+                            failures["storage_full"] += 1
+                            blockers["storage_full"].update(conflict)
+                            continue
+                        key = (delivery, sat, camera.id, owner)
                         if best is None or key < best[0]:
-                            best = (key, command, stages, bookings, motion)
+                            best = (key, command, stages, bookings, motion, booking)
                 if best:
                     break
         if best is None:
             actionable = failures.copy()
             if len(actionable)>1:
                 actionable.pop("target_below_horizon", None)
-            decisions[req.id] = dict(status="rejected", reason=actionable.most_common(1)[0][0],
-                                     constraints=dict(failures), blocking_tasks=sorted(blockers))
+            reason = actionable.most_common(1)[0][0]
+            decisions[req.id] = dict(status="rejected", reason=reason,
+                                     constraints=dict(failures), blocking_tasks=sorted(blockers[reason]))
             continue
-        _, task, stages, reserved, motion = best
+        _, task, stages, reserved, motion, booking = best
+        image_bookings[task.satellite].append(booking)
         bodies[task.satellite].append(task)
         allocated.append(task)
-        decisions[req.id] = dict(status="planned", command=task.model_dump(), stages=stages)
+        decisions[req.id] = dict(status="planned", command={**task.model_dump(), "image_bytes": booking.size}, stages=stages)
         for booked in bodies[task.satellite]:
             if booked.id in decisions:
                 decisions[booked.id]["attitude"] = motion[booked.id]
-        if "processing" in stages:
-            step = stages["processing"]
-            device_bookings[step["satellite"], step["device"]].append((step["start_s"], step["end_s"]))
+        book_processing(stages)
     return allocated, decisions

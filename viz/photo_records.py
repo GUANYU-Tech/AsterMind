@@ -8,17 +8,45 @@ from uuid import uuid4
 
 from viz.paths import RUNTIME
 
+HISTORY_LIMIT = 5
+
 
 def database():
     RUNTIME.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(RUNTIME / "fixed-photo.sqlite", timeout=30)
     db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, request TEXT, result TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS photo_batches (id TEXT PRIMARY KEY, summary TEXT, scene TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS photo_archive_timing (id TEXT PRIMARY KEY, encode_s REAL, write_s REAL)")
     return db
 
 
 def archived_now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def prune_history(db):
+    """Expire whole replays within the caller's write transaction."""
+    expired = db.execute("""
+        SELECT id, batch FROM (
+            SELECT id, 1 AS batch, json_extract(summary,'$.created_at') AS created, rowid AS seq
+            FROM photo_batches
+            UNION ALL
+            SELECT id, 0, json_extract(result,'$.created_at'), rowid FROM runs
+            WHERE id=json_extract(request,'$.fixed_photo.id')
+        ) ORDER BY created DESC, batch DESC, seq DESC LIMIT -1 OFFSET ?
+        """, (HISTORY_LIMIT,)).fetchall()
+    for identity, batch in expired:
+        if batch:
+            db.execute("DELETE FROM photo_archive_timing WHERE id=?", (identity,))
+            db.execute("DELETE FROM photo_batches WHERE id=?", (identity,))
+        else:
+            db.execute("DELETE FROM runs WHERE json_extract(request,'$.fixed_photo.id')=?", (identity,))
+
+
+def initialize_history():
+    with closing(database()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        prune_history(db)
 
 
 def mission_catalog():
@@ -33,7 +61,7 @@ def mission_catalog():
                        json_array_length(summary,'$.faults'),json_extract(summary,'$.created_at')
                 FROM photo_batches ORDER BY rowid DESC"""):
             kind = "fault" if faults else {"global-photo-v1":"global", "custom":"custom"}.get(scenario,"local")
-            add(identity, kind, "/v2/replay?" + urlencode(dict(batch=identity)), created, json.loads(counts))
+            add(identity, kind, "/v1.1/replay?" + urlencode(dict(batch=identity)), created, json.loads(counts))
         for identity, count, states, status, created in db.execute("""
                 SELECT id,json_array_length(result,'$.missions'),
                        (SELECT json_group_array(json_extract(value,'$.observation.status')) FROM json_each(result,'$.missions')),
@@ -64,12 +92,14 @@ def submit(payload):
         payload["next_photo"] = following
     request = json.dumps(payload, sort_keys=True, allow_nan=False)
     result = simulate(payload)
-    result["created_at"] = archived_now()
     with closing(database()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        result["created_at"] = archived_now()
         for entry in result.get("missions", [dict(task=result["task"], observation=result["observation"])]):
             identity = entry["task"]["id"]
             db.execute("INSERT OR IGNORE INTO runs VALUES (?,?,?)",
                        (identity, request, json.dumps(dict(result, **entry), allow_nan=False)))
             if db.execute("SELECT request FROM runs WHERE id=?", (identity,)).fetchone()[0] != request:
                 raise ValueError("该任务 ID 已用于另一项请求")
-    return lookup(task_id)
+        prune_history(db)
+        return json.loads(db.execute("SELECT result FROM runs WHERE id=?", (task_id,)).fetchone()[0])

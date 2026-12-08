@@ -1,0 +1,1405 @@
+{
+  "scenario": "global-photo-v1",
+  "requests": [
+    {
+      "id": "DEMO-001",
+      "submitted_s": 0,
+      "capture_s": 32,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-001",
+        "lat_deg": 15.06761,
+        "lon_deg": 144.94837
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-002",
+      "submitted_s": 0,
+      "capture_s": 33,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Recife",
+      "target": {
+        "name": "AOI-002",
+        "lat_deg": -14.64302,
+        "lon_deg": -35.11817
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-003",
+      "submitted_s": 0,
+      "capture_s": 33,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-003",
+        "lat_deg": 43.14787,
+        "lon_deg": 66.32594
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-004",
+      "submitted_s": 0,
+      "capture_s": 34,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Johannesburg",
+      "ground_station": "GS-Johannesburg",
+      "target": {
+        "name": "AOI-004",
+        "lat_deg": -29.3619,
+        "lon_deg": 29.40606
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-005",
+      "submitted_s": 0,
+      "capture_s": 34,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-005",
+        "lat_deg": 56.89925,
+        "lon_deg": -14.81219
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-006",
+      "submitted_s": 0,
+      "capture_s": 35,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-006",
+        "lat_deg": 68.84325,
+        "lon_deg": -82.52463
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-007",
+      "submitted_s": 0,
+      "capture_s": 36,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-007",
+        "lat_deg": 29.27218,
+        "lon_deg": -150.4187
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-008",
+      "submitted_s": 0,
+      "capture_s": 37,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-008",
+        "lat_deg": 0.31372,
+        "lon_deg": 80.93599
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-009",
+      "submitted_s": 0,
+      "capture_s": 38,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-London",
+      "ground_station": "GS-London",
+      "target": {
+        "name": "AOI-009",
+        "lat_deg": 56.61019,
+        "lon_deg": -3.02121
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-010",
+      "submitted_s": 0,
+      "capture_s": 40,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-010",
+        "lat_deg": 13.90316,
+        "lon_deg": -163.03115
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-011",
+      "submitted_s": 0,
+      "capture_s": 49,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Recife",
+      "target": {
+        "name": "AOI-011",
+        "lat_deg": -15.8438,
+        "lon_deg": -34.84355
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-012",
+      "submitted_s": 0,
+      "capture_s": 50,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-012",
+        "lat_deg": 15.49769,
+        "lon_deg": 145.23158
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-013",
+      "submitted_s": 0,
+      "capture_s": 50,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Johannesburg",
+      "ground_station": "GS-Johannesburg",
+      "target": {
+        "name": "AOI-013",
+        "lat_deg": -30.1807,
+        "lon_deg": 29.91627
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-014",
+      "submitted_s": 0,
+      "capture_s": 51,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-014",
+        "lat_deg": 42.19076,
+        "lon_deg": 66.95635
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-015",
+      "submitted_s": 0,
+      "capture_s": 51,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-015",
+        "lat_deg": 58.02668,
+        "lon_deg": -14.09209
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-016",
+      "submitted_s": 0,
+      "capture_s": 52,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-016",
+        "lat_deg": 30.12097,
+        "lon_deg": -150.39918
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-017",
+      "submitted_s": 0,
+      "capture_s": 53,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-017",
+        "lat_deg": 67.96015,
+        "lon_deg": -80.6341
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-018",
+      "submitted_s": 0,
+      "capture_s": 53,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-018",
+        "lat_deg": 1.08061,
+        "lon_deg": 81.24957
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-019",
+      "submitted_s": 0,
+      "capture_s": 54,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-London",
+      "ground_station": "GS-London",
+      "target": {
+        "name": "AOI-019",
+        "lat_deg": 55.68997,
+        "lon_deg": -1.97366
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-020",
+      "submitted_s": 0,
+      "capture_s": 58,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-020",
+        "lat_deg": 12.98281,
+        "lon_deg": -162.61075
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-021",
+      "submitted_s": 0,
+      "capture_s": 65,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Recife",
+      "target": {
+        "name": "AOI-021",
+        "lat_deg": -16.59455,
+        "lon_deg": -34.71221
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-022",
+      "submitted_s": 0,
+      "capture_s": 66,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Johannesburg",
+      "ground_station": "GS-Johannesburg",
+      "target": {
+        "name": "AOI-022",
+        "lat_deg": -31.19108,
+        "lon_deg": 29.91289
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-023",
+      "submitted_s": 0,
+      "capture_s": 68,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-023",
+        "lat_deg": 16.55445,
+        "lon_deg": 145.26608
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-024",
+      "submitted_s": 0,
+      "capture_s": 68,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-024",
+        "lat_deg": 31.00794,
+        "lon_deg": -149.90894
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-025",
+      "submitted_s": 0,
+      "capture_s": 68,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-025",
+        "lat_deg": 58.85948,
+        "lon_deg": -12.90254
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-026",
+      "submitted_s": 0,
+      "capture_s": 69,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-026",
+        "lat_deg": 41.10169,
+        "lon_deg": 67.47675
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-027",
+      "submitted_s": 0,
+      "capture_s": 69,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-027",
+        "lat_deg": 2.26123,
+        "lon_deg": 81.29961
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-028",
+      "submitted_s": 0,
+      "capture_s": 70,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-London",
+      "ground_station": "GS-London",
+      "target": {
+        "name": "AOI-028",
+        "lat_deg": 54.81024,
+        "lon_deg": -1.54061
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-029",
+      "submitted_s": 0,
+      "capture_s": 71,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-029",
+        "lat_deg": 67.16843,
+        "lon_deg": -78.77569
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-030",
+      "submitted_s": 0,
+      "capture_s": 76,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-030",
+        "lat_deg": 11.65906,
+        "lon_deg": -162.41816
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-031",
+      "submitted_s": 0,
+      "capture_s": 78,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Wellington",
+      "ground_station": "GS-Wellington",
+      "target": {
+        "name": "AOI-031",
+        "lat_deg": -54.49346,
+        "lon_deg": 178.99245
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-032",
+      "submitted_s": 0,
+      "capture_s": 81,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Recife",
+      "target": {
+        "name": "AOI-032",
+        "lat_deg": -17.59939,
+        "lon_deg": -34.28793
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-033",
+      "submitted_s": 0,
+      "capture_s": 82,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Johannesburg",
+      "ground_station": "GS-Johannesburg",
+      "target": {
+        "name": "AOI-033",
+        "lat_deg": -32.02774,
+        "lon_deg": 30.35069
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-034",
+      "submitted_s": 0,
+      "capture_s": 82,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Hanga-Roa",
+      "ground_station": "GS-Hanga-Roa",
+      "target": {
+        "name": "AOI-034",
+        "lat_deg": -40.34619,
+        "lon_deg": -112.51621
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-035",
+      "submitted_s": 0,
+      "capture_s": 84,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-035",
+        "lat_deg": 32.0252,
+        "lon_deg": -149.81806
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-036",
+      "submitted_s": 0,
+      "capture_s": 85,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-036",
+        "lat_deg": 59.67478,
+        "lon_deg": -12.08899
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-037",
+      "submitted_s": 0,
+      "capture_s": 85,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-037",
+        "lat_deg": 3.04495,
+        "lon_deg": 81.65148
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-038",
+      "submitted_s": 0,
+      "capture_s": 86,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-038",
+        "lat_deg": 17.78487,
+        "lon_deg": 145.73386
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-039",
+      "submitted_s": 0,
+      "capture_s": 86,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-London",
+      "ground_station": "GS-London",
+      "target": {
+        "name": "AOI-039",
+        "lat_deg": 53.99402,
+        "lon_deg": -0.66474
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-040",
+      "submitted_s": 0,
+      "capture_s": 87,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-040",
+        "lat_deg": 40.03538,
+        "lon_deg": 67.70717
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-041",
+      "submitted_s": 0,
+      "capture_s": 89,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-041",
+        "lat_deg": 66.37812,
+        "lon_deg": -77.01729
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-042",
+      "submitted_s": 0,
+      "capture_s": 92,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Rothera",
+      "ground_station": "GS-Rothera",
+      "target": {
+        "name": "AOI-042",
+        "lat_deg": -71.57218,
+        "lon_deg": -106.80026
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-043",
+      "submitted_s": 0,
+      "capture_s": 94,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-043",
+        "lat_deg": 10.58179,
+        "lon_deg": -162.12978
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-044",
+      "submitted_s": 0,
+      "capture_s": 97,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Recife",
+      "target": {
+        "name": "AOI-044",
+        "lat_deg": -18.63347,
+        "lon_deg": -34.04306
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-045",
+      "submitted_s": 0,
+      "capture_s": 97,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Wellington",
+      "ground_station": "GS-Wellington",
+      "target": {
+        "name": "AOI-045",
+        "lat_deg": -53.27593,
+        "lon_deg": 179.73431
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-046",
+      "submitted_s": 0,
+      "capture_s": 100,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-046",
+        "lat_deg": 33.14356,
+        "lon_deg": -149.44976
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-047",
+      "submitted_s": 0,
+      "capture_s": 100,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Hanga-Roa",
+      "ground_station": "GS-Hanga-Roa",
+      "target": {
+        "name": "AOI-047",
+        "lat_deg": -39.33223,
+        "lon_deg": -112.1204
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-048",
+      "submitted_s": 0,
+      "capture_s": 101,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-048",
+        "lat_deg": 4.00564,
+        "lon_deg": 81.63437
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-049",
+      "submitted_s": 0,
+      "capture_s": 102,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-London",
+      "ground_station": "GS-London",
+      "target": {
+        "name": "AOI-049",
+        "lat_deg": 52.85979,
+        "lon_deg": -6e-05
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-050",
+      "submitted_s": 0,
+      "capture_s": 102,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-050",
+        "lat_deg": 60.67169,
+        "lon_deg": -10.8845
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-051",
+      "submitted_s": 0,
+      "capture_s": 104,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-051",
+        "lat_deg": 18.9224,
+        "lon_deg": 145.95043
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-052",
+      "submitted_s": 0,
+      "capture_s": 105,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-052",
+        "lat_deg": 38.99781,
+        "lon_deg": 68.19493
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-053",
+      "submitted_s": 0,
+      "capture_s": 107,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-053",
+        "lat_deg": 65.57273,
+        "lon_deg": -75.33678
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-054",
+      "submitted_s": 0,
+      "capture_s": 110,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Seoul",
+      "ground_station": "GS-Taipei",
+      "target": {
+        "name": "AOI-054",
+        "lat_deg": 24.16791,
+        "lon_deg": 133.58902
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-055",
+      "submitted_s": 0,
+      "capture_s": 112,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-055",
+        "lat_deg": 9.46525,
+        "lon_deg": -161.98365
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-056",
+      "submitted_s": 0,
+      "capture_s": 112,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Rothera",
+      "ground_station": "GS-Rothera",
+      "target": {
+        "name": "AOI-056",
+        "lat_deg": -72.22765,
+        "lon_deg": -103.40709
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-057",
+      "submitted_s": 0,
+      "capture_s": 116,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-057",
+        "lat_deg": 34.0452,
+        "lon_deg": -148.94443
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-058",
+      "submitted_s": 0,
+      "capture_s": 116,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Wellington",
+      "ground_station": "GS-Wellington",
+      "target": {
+        "name": "AOI-058",
+        "lat_deg": -52.18551,
+        "lon_deg": -179.56926
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-059",
+      "submitted_s": 0,
+      "capture_s": 117,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-059",
+        "lat_deg": 5.14982,
+        "lon_deg": 81.80909
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-060",
+      "submitted_s": 0,
+      "capture_s": 118,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-London",
+      "ground_station": "GS-London",
+      "target": {
+        "name": "AOI-060",
+        "lat_deg": 52.02912,
+        "lon_deg": 0.44185
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-061",
+      "submitted_s": 0,
+      "capture_s": 118,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Hanga-Roa",
+      "ground_station": "GS-Hanga-Roa",
+      "target": {
+        "name": "AOI-061",
+        "lat_deg": -38.39806,
+        "lon_deg": -111.60753
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-062",
+      "submitted_s": 0,
+      "capture_s": 119,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-062",
+        "lat_deg": 61.51397,
+        "lon_deg": -9.82349
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-063",
+      "submitted_s": 0,
+      "capture_s": 122,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-063",
+        "lat_deg": 19.95402,
+        "lon_deg": 146.23969
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-064",
+      "submitted_s": 0,
+      "capture_s": 123,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-064",
+        "lat_deg": 37.92106,
+        "lon_deg": 68.67598
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-065",
+      "submitted_s": 0,
+      "capture_s": 125,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-065",
+        "lat_deg": 64.73361,
+        "lon_deg": -73.72714
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-066",
+      "submitted_s": 0,
+      "capture_s": 130,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Seoul",
+      "ground_station": "GS-Taipei",
+      "target": {
+        "name": "AOI-066",
+        "lat_deg": 23.0221,
+        "lon_deg": 133.86598
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-067",
+      "submitted_s": 0,
+      "capture_s": 130,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-067",
+        "lat_deg": 8.38588,
+        "lon_deg": -161.84049
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-068",
+      "submitted_s": 0,
+      "capture_s": 132,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Rothera",
+      "ground_station": "GS-Rothera",
+      "target": {
+        "name": "AOI-068",
+        "lat_deg": -72.91631,
+        "lon_deg": -100.01504
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-069",
+      "submitted_s": 0,
+      "capture_s": 133,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-069",
+        "lat_deg": 6.0351,
+        "lon_deg": 82.26892
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-070",
+      "submitted_s": 0,
+      "capture_s": 135,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Sao-Paulo",
+      "target": {
+        "name": "AOI-070",
+        "lat_deg": -20.84405,
+        "lon_deg": -33.56206
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-071",
+      "submitted_s": 0,
+      "capture_s": 135,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Wellington",
+      "ground_station": "GS-Wellington",
+      "target": {
+        "name": "AOI-071",
+        "lat_deg": -51.1112,
+        "lon_deg": -178.91566
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-072",
+      "submitted_s": 0,
+      "capture_s": 136,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Hanga-Roa",
+      "ground_station": "GS-Hanga-Roa",
+      "target": {
+        "name": "AOI-072",
+        "lat_deg": -37.18454,
+        "lon_deg": -111.3249
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-073",
+      "submitted_s": 0,
+      "capture_s": 136,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-073",
+        "lat_deg": 62.4101,
+        "lon_deg": -8.86052
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-074",
+      "submitted_s": 0,
+      "capture_s": 140,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-074",
+        "lat_deg": 20.90693,
+        "lon_deg": 146.37479
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-075",
+      "submitted_s": 0,
+      "capture_s": 141,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-075",
+        "lat_deg": 36.69329,
+        "lon_deg": 69.13988
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-076",
+      "submitted_s": 0,
+      "capture_s": 143,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-076",
+        "lat_deg": 63.79451,
+        "lon_deg": -72.06721
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-077",
+      "submitted_s": 0,
+      "capture_s": 148,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Seoul",
+      "ground_station": "GS-Taipei",
+      "target": {
+        "name": "AOI-077",
+        "lat_deg": 22.05555,
+        "lon_deg": 134.27769
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-078",
+      "submitted_s": 0,
+      "capture_s": 148,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Honolulu",
+      "ground_station": "GS-Honolulu",
+      "target": {
+        "name": "AOI-078",
+        "lat_deg": 7.45326,
+        "lon_deg": -161.66904
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-079",
+      "submitted_s": 0,
+      "capture_s": 149,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-079",
+        "lat_deg": 6.9709,
+        "lon_deg": 82.18161
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-080",
+      "submitted_s": 0,
+      "capture_s": 151,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Sao-Paulo",
+      "target": {
+        "name": "AOI-080",
+        "lat_deg": -22.024,
+        "lon_deg": -33.44173
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-081",
+      "submitted_s": 0,
+      "capture_s": 152,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Rothera",
+      "ground_station": "GS-Rothera",
+      "target": {
+        "name": "AOI-081",
+        "lat_deg": -73.46141,
+        "lon_deg": -96.25872
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-082",
+      "submitted_s": 0,
+      "capture_s": 153,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Reykjavik",
+      "ground_station": "GS-Reykjavik",
+      "target": {
+        "name": "AOI-082",
+        "lat_deg": 63.40562,
+        "lon_deg": -7.35746
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-083",
+      "submitted_s": 0,
+      "capture_s": 154,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Wellington",
+      "ground_station": "GS-Wellington",
+      "target": {
+        "name": "AOI-083",
+        "lat_deg": -50.02432,
+        "lon_deg": -178.15048
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-084",
+      "submitted_s": 0,
+      "capture_s": 154,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Hanga-Roa",
+      "ground_station": "GS-Hanga-Roa",
+      "target": {
+        "name": "AOI-084",
+        "lat_deg": -36.05783,
+        "lon_deg": -110.90565
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-085",
+      "submitted_s": 0,
+      "capture_s": 158,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-085",
+        "lat_deg": 22.09442,
+        "lon_deg": 146.46347
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-086",
+      "submitted_s": 0,
+      "capture_s": 159,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Tashkent",
+      "ground_station": "GS-Tashkent",
+      "target": {
+        "name": "AOI-086",
+        "lat_deg": 35.55622,
+        "lon_deg": 69.31589
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-087",
+      "submitted_s": 0,
+      "capture_s": 161,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-087",
+        "lat_deg": 62.70485,
+        "lon_deg": -70.74903
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-088",
+      "submitted_s": 0,
+      "capture_s": 165,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Colombo",
+      "ground_station": "GS-Colombo",
+      "target": {
+        "name": "AOI-088",
+        "lat_deg": 8.0036,
+        "lon_deg": 82.66311
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-089",
+      "submitted_s": 0,
+      "capture_s": 166,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Seoul",
+      "ground_station": "GS-Taipei",
+      "target": {
+        "name": "AOI-089",
+        "lat_deg": 20.94828,
+        "lon_deg": 134.62013
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-090",
+      "submitted_s": 0,
+      "capture_s": 167,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Sao-Paulo",
+      "target": {
+        "name": "AOI-090",
+        "lat_deg": -22.76455,
+        "lon_deg": -33.25647
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-091",
+      "submitted_s": 0,
+      "capture_s": 176,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-091",
+        "lat_deg": 23.2178,
+        "lon_deg": 146.72928
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-092",
+      "submitted_s": 0,
+      "capture_s": 179,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-092",
+        "lat_deg": 61.773,
+        "lon_deg": -69.65957
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-093",
+      "submitted_s": 0,
+      "capture_s": 183,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Sao-Paulo",
+      "target": {
+        "name": "AOI-093",
+        "lat_deg": -23.95193,
+        "lon_deg": -32.90144
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-094",
+      "submitted_s": 0,
+      "capture_s": 194,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-094",
+        "lat_deg": 24.26427,
+        "lon_deg": 147.29674
+      },
+      "processing": "remote"
+    },
+    {
+      "id": "DEMO-095",
+      "submitted_s": 0,
+      "capture_s": 197,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-095",
+        "lat_deg": 60.99909,
+        "lon_deg": -68.26727
+      },
+      "processing": "crop"
+    },
+    {
+      "id": "DEMO-096",
+      "submitted_s": 0,
+      "capture_s": 199,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Sao-Paulo",
+      "target": {
+        "name": "AOI-096",
+        "lat_deg": -24.6856,
+        "lon_deg": -32.73137
+      },
+      "processing": "compress"
+    },
+    {
+      "id": "DEMO-097",
+      "submitted_s": 0,
+      "capture_s": 32,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-097",
+        "lat_deg": 14.51316,
+        "lon_deg": 144.72855
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-098",
+      "submitted_s": 0,
+      "capture_s": 33,
+      "delivery_deadline_s": 240,
+      "uplink_station": "GS-Recife",
+      "ground_station": "GS-Recife",
+      "target": {
+        "name": "AOI-098",
+        "lat_deg": -14.82094,
+        "lon_deg": -35.17864
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-099",
+      "submitted_s": 0,
+      "capture_s": 200,
+      "delivery_deadline_s": 200.1,
+      "uplink_station": "GS-Guam",
+      "ground_station": "GS-Guam",
+      "target": {
+        "name": "AOI-099",
+        "lat_deg": 24.53645,
+        "lon_deg": 147.24956
+      },
+      "processing": "raw"
+    },
+    {
+      "id": "DEMO-100",
+      "submitted_s": 0,
+      "capture_s": 203,
+      "delivery_deadline_s": 203.1,
+      "uplink_station": "GS-Iqaluit",
+      "ground_station": "GS-Iqaluit",
+      "target": {
+        "name": "AOI-100",
+        "lat_deg": 60.53728,
+        "lon_deg": -67.8678
+      },
+      "processing": "raw"
+    }
+  ]
+}

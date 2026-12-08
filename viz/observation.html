@@ -32,7 +32,6 @@
 <label>执行卫星<select id="craft"><option value="">四维遥感示例星</option></select></label>
 <fieldset id="fixedFields" hidden disabled><legend>定时拍照指令</legend>
 <label>拍摄时刻（仿真秒）<input id="captureTime" type="number" required min="0.001" max="180" step="any" value="100"></label>
-<label>图片大小（字节）<input id="imageBytes" type="number" required min="1" max="9007199254740991" step="1" value="10000000"></label>
 <p>相对默认对地姿态，按 Z、Y、X 顺序旋转。</p>
 <div class="obs-angles"><label>偏航（°）<input id="yaw" type="number" required step="any" value="0"></label>
 <label>俯仰（°）<input id="pitch" type="number" required step="any" value="0"></label>
@@ -42,7 +41,6 @@
 <fieldset id="nextFields" hidden disabled><legend>第二次拍摄</legend>
 <label>第二次拍摄时刻（秒）<input id="nextTime" type="number" required min="0.001" max="180" step="any" value="112"></label>
 <div class="obs-angles"><label>偏航（°）<input id="nextYaw" type="number" step="any" required value="0"></label><label>俯仰（°）<input id="nextPitch" type="number" step="any" required value="0"></label><label>侧摆（°）<input id="nextRoll" type="number" step="any" required value="25"></label></div>
-<label>第二张图大小（字节）<input id="nextBytes" type="number" required min="1" max="9007199254740991" value="10000000"></label>
 <label>第二张图处理方式<select id="nextProcessing"></select></label></fieldset>
 <small>上海站上注与接收 · 请求于第 0 秒提交</small></fieldset>
 <fieldset id="passFields">

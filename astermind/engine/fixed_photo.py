@@ -6,6 +6,7 @@ from astermind.builder.config.platform import Storage
 
 from .photo_pointing import accept_pointing, pointing_plan, rotation
 from .photo_processing import deliver_photo
+from .photo_format import raw_frame
 
 
 def schedule_fixed_photo(runtime, task, sat, camera, source, ground):
@@ -101,20 +102,18 @@ def schedule_fixed_photo(runtime, task, sat, camera, source, ground):
             row["status"] = "failed"
             record("failed", reason=reason)
             return
-        product = dict(id=task.id + "/image", mode="fixed_photo", bytes=task.image_bytes,
-                       satellite=sat.id, camera=task.camera, captured_s=task.capture_s,
-                       width_pixels=camera.pixels, height_pixels=camera.pixels,
-                       bands=camera.bands, bits_per_sample=camera.bits_per_sample,
-                       half_fov_deg=camera.half_fov_deg,
-                       body_to_orbit_xyzw=actual.as_quat().tolist(), **geometry)
-        record("captured", product_id=product["id"], bytes=task.image_bytes)
+        product = dict(id=task.id + "/image", mode="fixed_photo", satellite=sat.id, **raw_frame(camera))
+        row["acquisition"] = dict(satellite=sat.id, camera=task.camera, captured_s=task.capture_s,
+                                  half_fov_deg=camera.half_fov_deg, body_to_orbit_xyzw=actual.as_quat().tolist(),
+                                  **geometry)
+        record("captured", product_id=product["id"], bytes=product["bytes"])
         store = runtime.store_image(sat, product)
         if store is None:
             row["status"] = "failed"
             reason = "storage_full" if any(isinstance(d, Storage) for d in sat.devices) else "no_image_storage"
             record("failed", reason=reason)
             return
-        record("image_ready", satellite=sat.id, product_id=product["id"], bytes=task.image_bytes,
+        record("image_ready", satellite=sat.id, product_id=product["id"], bytes=product["bytes"],
                storage=store.state())
         if row["plan"]["nadir_s"] is not None:
             record("returning")

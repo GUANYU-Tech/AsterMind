@@ -1,5 +1,5 @@
 import { ref, watchEffect } from 'vue'
-import type {Scene} from './archive'
+import type {EventRow,Mission,Scene} from './archive'
 const saved=localStorage.getItem('astermind-v2-language')
 export const en=ref(saved==='en')
 export const tr=(zh:string, english:string)=>en.value?english:zh
@@ -8,6 +8,7 @@ watchEffect(()=>{
   localStorage.setItem('astermind-v2-language',en.value?'en':'zh')
 })
 const stages:Record<string,[string,string]>={
+  delivery_deadline_missed:['无法在交付截止前收齐','Ground receipt deadline missed'],received_late:['地面逾期收齐','Received after deadline'],
   no_camera:['没有可用于拍摄的光学相机','No eligible optical camera'],no_image_processor:['没有可用的图像处理设备','No image processor'],
   no_compute_satellite:['没有可用的跨星处理卫星','No eligible computing satellite'],
   'communication deadline exceeded':['通信未能在截止时刻前完成','Communication deadline exceeded'],
@@ -24,11 +25,29 @@ const stages:Record<string,[string,string]>={
   offload:['跨星传输','Offload'], offload_received:['算力星收齐','Compute node received'],awaiting_offload:['等待跨星传输','Awaiting offload'],
   uplink_retry:['重试上注','Uplink retry'],downlink_retry:['重试下传','Downlink retry'],offload_retry:['重试跨星','Offload retry'],
   no_uplink_window:['没有可用上注窗口','No uplink window'],target_below_horizon:['目标在地平线以下','Target below horizon'],
-  attitude_conflict:['姿态机动与其他任务冲突','Pointing conflict'],no_downlink_window:['没有可用下传窗口','No downlink window'],
+  attitude_conflict:['姿态机动冲突','Pointing conflict'],no_downlink_window:['没有可用下传窗口','No downlink window'],
   no_offload_window:['没有可用跨星窗口','No offload window'],uplink_late:['指令无法及时到星','Command arrives too late'],input_received:['处理输入已收齐','Processing input received'],
   imaging_conflict:['拍摄资源冲突','Imaging conflict'], raw:['原图回传','Return original image'],crop:['星上裁剪','Crop'],compress:['星上压缩','Compression'],remote:['跨星处理','Remote processing']
 }
 export function label(key:string) {return stages[key]?tr(...stages[key]):key}
+export function reasonText(mission:Mission,event?:EventRow) {
+  const plan=mission.plan
+  const reason=event?event.reason:plan.reason
+  if(!reason)return ''
+  if(reason==='delivery_deadline_missed'&&mission.request.delivery_deadline_s!=null){
+    const due=stamp(mission.request.delivery_deadline_s)
+    return tr(`地面无法在截止时刻 ${due} 秒前收齐`,`Ground receipt cannot meet the ${due} s deadline`)
+  }
+  if((!event||event.stage==='rejected')&&reason===plan.reason){
+    const ids=plan.blocking_tasks?.join(tr('、',', '))
+    if(ids){
+      if(reason==='attitude_conflict')return tr(`姿态机动与任务 ${ids} 冲突`,`Pointing conflicts with ${ids}`)
+      return tr(`${label(reason)}（冲突任务 ${ids}）`,`${label(reason)} (blocking tasks: ${ids})`)
+    }
+    if(reason==='attitude_conflict')return tr('姿态机动冲突（归档未记录冲突任务编号）','Pointing conflict (blocking task ID unavailable)')
+  }
+  return label(reason)
+}
 export function stamp(t:number) {return Number(t.toFixed(6)).toString()}
 export function nodeName(id:string,scene?:Scene){
   const platform=scene?.actors[id]?.platform

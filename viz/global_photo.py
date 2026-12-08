@@ -224,9 +224,9 @@ def demo_requests():
         origin=sites[np.argmin(np.linalg.norm(coords-pos[node,0.],axis=1))]
         receiver=sites[np.argmin(np.linalg.norm(coords-p,axis=1))]
         op="remote" if node.endswith("-01") else ("raw","crop","compress")[(i+i//len(eo))%3]
-        requests.append(dict(id=f"OBS-{i+1:03d}",submitted_s=0,capture_s=at,
+        requests.append(dict(id=f"OBS-{i+1:03d}",submitted_s=0,capture_s=at,delivery_deadline_s=SPAN,
             ground_station=receiver["ingress_id"],uplink_station=origin["ingress_id"],
             target=dict(name=f"AOI-{i+1:03d}",lat_deg=round(float(lat)+.15*np.sin(i+1),5),
                         lon_deg=round((float(lon)+.18*np.cos(i+1)+180)%360-180,5)),
-            yaw_pitch_roll_deg=[0.,0.,0.], image_bytes=150003,processing=op))
+            yaw_pitch_roll_deg=[0.,0.,0.], processing=op))
     return requests

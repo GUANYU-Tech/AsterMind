@@ -1,6 +1,7 @@
 """Optical collection, local image binning and delivery on the simulation clock."""
 
 from collections import Counter
+from time import perf_counter
 import numpy as np
 from scipy.spatial.transform import Rotation
 from astermind.builder.config.observation import FixedPhoto, StripObservation
@@ -125,6 +126,14 @@ class ObservationRuntime:
         self.commands = []
         self.first_motion = None
         self.pending_projection = set()
+        self.projection_wall_s = 0.
+        self.projection_count = 0
+        self.projection_updates = []
+        self.changed_gates = set()
+        self.changed_budgets = set()
+        self.changed_satellites = set()
+        self.probe_count = 0
+        self.probe_wall_s = 0.
 
     def plan_batch(self, plans, allocated):
         self.photo_plans = plans
@@ -146,13 +155,35 @@ class ObservationRuntime:
             self.first_motion = None
             self.project_pointing()
 
+    def install_pointing(self, node, sequence, now):
+        from .state.pointing_update import install_sequence
+        started = perf_counter()
+        gates, budgets, count = install_sequence(self.sim.physical, node, sequence, now)
+        self.changed_gates.update(gates)
+        self.changed_budgets.update(budgets)
+        self.changed_satellites.add(node)
+        self.probe_count += count
+        self.probe_wall_s += perf_counter() - started
+
     def project_pointing(self):
-        physical = self.sim.physical
-        physical.revision += 1
-        physical._compile(from_s=float(self.sim.loop.now_s))
-        physical.frame_times = [f["time_s"] for f in physical.frames]
-        self.sim.host.net._project()
-        self.sim.host.schedule_reallocation()
+        from .state.pointing_update import publish
+        started = perf_counter()
+        now = float(self.sim.loop.now_s)
+        changed = publish(self.sim.physical, self.changed_gates, self.changed_budgets, now)
+        if changed:
+            self.sim.host.net._project(changed)
+            self.sim.host.schedule_reallocation()
+        elapsed = perf_counter() - started + self.probe_wall_s
+        self.projection_updates.append(dict(time_s=now, satellites=len(self.changed_satellites),
+            link_checks=self.probe_count, allocation_candidates=len(self.changed_gates),
+            budget_candidates=len(self.changed_budgets), updated_links=len(changed), wall_s=elapsed))
+        self.projection_wall_s += elapsed
+        self.projection_count += 1
+        self.changed_gates.clear()
+        self.changed_budgets.clear()
+        self.changed_satellites.clear()
+        self.probe_count = 0
+        self.probe_wall_s = 0.
 
     def pointing_changed(self, identity, plans):
         if self.first_motion is None:
@@ -210,8 +241,6 @@ class ObservationRuntime:
             raise ValueError(f"{task.id}: unknown installed camera or receiving station")
         if isinstance(task, FixedPhoto):
             from .fixed_photo import schedule_fixed_photo
-            if task.image_bytes is None:
-                task = task.model_copy(update={"image_bytes": camera.raw_image_bytes})
             schedule_fixed_photo(self, task, sat, camera, self.terminal(sat.id, task.source_terminal),
                                  self.terminal(task.ground_station, task.receiving_terminal))
             return

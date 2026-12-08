@@ -5,7 +5,7 @@ from viz.photo_batch import run_batch
 
 
 def request(identity, operation="raw", at=95, **fields):
-    return dict(id=identity, submitted_s=0, capture_s=at, image_bytes=1_000_003,
+    return dict(id=identity, submitted_s=0, capture_s=at,
                 yaw_pitch_roll_deg=[0, 0, 5], ground_station="Shanghai-RX", processing=operation, **fields)
 
 
@@ -45,6 +45,7 @@ class GlobalPhotoTest(unittest.TestCase):
             endpoint = next(n for n in (edge["endpoint_a"], edge["endpoint_b"]) if n not in sites)
             self.assertEqual(spacecraft[endpoint], "communication")
         self.assertEqual(len(requests), 100)
+        self.assertTrue(all("image_bytes" not in r for r in requests))
         self.assertEqual(len({(r["target"]["lat_deg"], r["target"]["lon_deg"]) for r in requests}), 100)
         self.assertEqual({r["submitted_s"] for r in requests}, {0})
         self.assertLessEqual({r["uplink_station"] for r in requests}, sites)
@@ -81,6 +82,100 @@ class GlobalPhotoTest(unittest.TestCase):
 
 
 class ImageDeliveryTest(unittest.TestCase):
+    def test_window_must_leave_time_for_ground_receipt(self):
+        from pydantic import ValidationError
+        from astermind.builder.config.observation import PhotoRequest
+        with self.assertRaises(ValidationError):
+            PhotoRequest.model_validate(dict(request("override"), image_bytes=1))
+        jobs = [request("too-late", at=95, latest_capture_s=100, delivery_deadline_s=96, imaging_candidates=["SW-EO-01"]),
+                request("on-time", at=95, latest_capture_s=100, delivery_deadline_s=125, imaging_candidates=["SW-EO-02"])]
+        summary, _ = run_batch(dict(requests=jobs))
+        self.assertEqual(summary["audit"], [])
+        late, accepted = summary["missions"]
+        self.assertEqual(late["plan"]["reason"], "delivery_deadline_missed")
+        self.assertEqual(accepted["observation"]["status"], "received")
+        times = {e["stage"]: e["time_s"] for e in accepted["observation"]["events"]}
+        self.assertLessEqual(95, times["captured"])
+        self.assertLessEqual(times["captured"], 100)
+        self.assertLessEqual(times["received"], 125)
+        self.assertTrue(all(t >= 0 for t in summary["phase_wall_s"].values()))
+        self.assertAlmostEqual(summary["total_wall_s"], sum(summary["phase_wall_s"].values()), places=7)
+
+    def test_missing_or_undersized_storage_rejects_before_uplink(self):
+        from unittest.mock import patch
+        from viz.photo_batch import scenario
+
+        manifest = scenario()
+        for node in manifest["network"]["nodes"]:
+            devices = node.get("platform", {}).get("devices", [])
+            if node["node_id"] == "SW-EO-01":
+                devices[:] = [d for d in devices if d["kind"] != "storage"]
+            elif node["node_id"] == "SW-EO-02":
+                next(d for d in devices if d["kind"] == "storage").update(
+                    capacity_bytes=1536**2, block_size_bytes=1)
+        jobs = [request("no-disk", imaging_candidates=["SW-EO-01"]),
+                request("too-large", imaging_candidates=["SW-EO-02"])]
+        with patch("viz.photo_batch.scenario", return_value=manifest):
+            summary, _ = run_batch(dict(requests=jobs))
+        self.assertEqual(summary["counts"], {"rejected": 2})
+        self.assertEqual([m["plan"]["reason"] for m in summary["missions"]], ["no_image_storage", "storage_full"])
+        for m in summary["missions"]:
+            self.assertEqual([e["stage"] for e in m["observation"]["events"]], ["submitted", "rejected"])
+
+    def test_preassigned_exposure_reserves_storage_before_dispatch(self):
+        from functools import partial
+        from unittest.mock import patch
+        from astermind.builder.scene import build_scene
+        from viz.photo_batch import scenario
+
+        manifest = scenario()
+        first, second = "SW-EO-01", "SW-EO-02"
+        disk = next(d for n in manifest["network"]["nodes"] if n["node_id"] == first
+                    for d in n["platform"]["devices"] if d["kind"] == "storage")
+        disk.update(capacity_bytes=3_000_000, block_size_bytes=1_000_000)
+        fixed = request("preassigned", "local", 40, processing_demo=dict(
+            method="compress", duration_s=25, result_bytes=512))
+        fixed.update(mode="fixed_photo", satellite=first, camera="PAN-1")
+        jobs = [request("redirect", at=50), request("reuse", at=80, imaging_candidates=[first])]
+        with patch("viz.photo_batch.scenario", return_value=manifest), patch(
+            "viz.photo_batch.build_scene", partial(build_scene, observations=[fixed])
+        ):
+            summary, _ = run_batch(dict(requests=jobs))
+        self.assertEqual(summary["counts"], {"received": 2})
+        self.assertEqual([m["plan"]["command"]["satellite"] for m in summary["missions"]], [second, first])
+
+    def test_pinned_camera_images_change_satellite_time_or_admission(self):
+        from unittest.mock import patch
+        from viz.photo_batch import scenario
+
+        manifest = scenario()
+        first, second = "SW-EO-01", "SW-EO-02"
+        for node in manifest["network"]["nodes"]:
+            for d in node.get("platform", {}).get("devices", []):
+                if d["kind"] == "storage":
+                    d.update(capacity_bytes=3_000_000, block_size_bytes=1_000_000)
+        jobs = [
+            request("a-holder", "local", 40, imaging_candidates=[first],
+                    processing_demo=dict(method="compress", duration_s=25, result_bytes=512)),
+            request("b-redirect", at=48),
+            request("c-block", at=52, imaging_candidates=[first]),
+            request("d-wait", at=53, latest_capture_s=75, imaging_candidates=[first]),
+        ]
+        with patch("viz.photo_batch.scenario", return_value=manifest):
+            summary, _ = run_batch(dict(requests=jobs))
+        holder, other, rejected, delayed = summary["missions"]
+        self.assertEqual(summary["counts"], {"received": 3, "rejected": 1})
+        self.assertEqual(summary["audit"], [])
+        self.assertEqual(other["plan"]["command"]["satellite"], second)
+        self.assertEqual(rejected["plan"]["reason"], "storage_full")
+        self.assertEqual(rejected["plan"]["blocking_tasks"], ["a-holder"])
+        self.assertEqual([e["stage"] for e in rejected["observation"]["events"]], ["submitted", "rejected"])
+        unlock = next(e["time_s"] for e in holder["observation"]["events"] if e["stage"] == "image_unlocked")
+        self.assertGreaterEqual(delayed["plan"]["command"]["capture_s"], unlock)
+        for m in (holder, other, delayed):
+            self.assertEqual(m["plan"]["command"]["image_bytes"], m["observation"]["original"]["bytes"])
+            self.assertEqual(m["observation"]["original"]["metadata"]["data_bytes"], 1536**2)
+
     def test_custom_ground_access_and_processing_defaults(self):
         from astermind.builder.config.observation import PhotoRequest
         from astermind.builder.config.platform import GPU
@@ -112,8 +207,6 @@ class ImageDeliveryTest(unittest.TestCase):
         remote = request("model-result", "remote", at=95, imaging_candidates=["SW-EO-02"],
                          processing_profile=dict(model_id="demo-vlm", duration_s=3,
                                                  result_type="text", result_bytes=512))
-        for task in (raw, remote):
-            del task["image_bytes"]
         batch, _ = run_batch(dict(requests=[raw, remote]))
         self.assertEqual(batch["audit"], [])
         for mission in batch["missions"]:
@@ -122,7 +215,12 @@ class ImageDeliveryTest(unittest.TestCase):
             row = mission["observation"]
             events = {event["stage"]: event for event in row["events"]}
             original = row["original"]
-            self.assertEqual(original["bytes"], 1536 ** 2)
+            self.assertEqual(original["metadata"]["format"], "RAW")
+            self.assertEqual(original["metadata"]["data_bytes"], 1536 ** 2)
+            self.assertGreater(original["metadata_bytes"], 0)
+            self.assertEqual(original["bytes"], 1536 ** 2 + original["metadata_bytes"])
+            self.assertNotIn("body_to_orbit_xyzw", original["metadata"])
+            self.assertIn("body_to_orbit_xyzw", row["acquisition"])
             self.assertEqual(plan["command"]["image_bytes"], original["bytes"])
             self.assertEqual(events["image_ready"]["storage"]["used_blocks"], 3)
             self.assertEqual(events["image_unlocked"]["time_s"], events["received"]["time_s"])
@@ -145,8 +243,6 @@ class ImageDeliveryTest(unittest.TestCase):
                                                    reduction_ratio=4))
         vlm = request("demo-vlm", "remote", at=95, imaging_candidates=["SW-EO-02"],
                       processing_demo=dict(method="vlm", operations_per_byte=12000, result_bytes=512))
-        for task in (compression, vlm):
-            del task["image_bytes"]
         batch, _ = run_batch(dict(requests=[compression, vlm]))
         self.assertEqual(batch["counts"], {"received": 2})
         self.assertEqual(batch["audit"], [])
@@ -159,6 +255,7 @@ class ImageDeliveryTest(unittest.TestCase):
             self.assertEqual(product["effective_gops"], 10)
             expected_seconds = raw_bytes * operations / 10e9
             self.assertAlmostEqual(product["estimated_duration_s"], expected_seconds)
+            result_bytes += product.get("metadata_bytes", 0)
             self.assertEqual((product["result_type"], product["bytes"]), (result_type, result_bytes))
             execution = {e["stage"]: e["time_s"] for e in row["events"]}
             self.assertAlmostEqual(execution["processed"] - execution["processing"], expected_seconds)
@@ -218,7 +315,7 @@ class ConcurrentPhotoTest(unittest.TestCase):
             self.assertEqual(actual, sorted(actual))
             divisor = {"raw": 1, "compress": 5, "remote": 2}[task["processing"]]
             self.assertAlmostEqual(sum(s["bytes"] for s in obs["downlink_segments"]),
-                                   (task["image_bytes"] + divisor - 1) // divisor)
+                                   (obs["original"]["metadata"]["data_bytes"] + divisor - 1) // divisor + obs["product"]["metadata_bytes"])
         for slots in processors.values():
             slots.sort()
             self.assertTrue(all(first[1] <= second[0] for first, second in zip(slots, slots[1:])))
@@ -248,7 +345,7 @@ class ConcurrentPhotoTest(unittest.TestCase):
         from viz.photo_batch import fault_links
         sat, station = "SW-EO-01", "Shanghai-RX"
         link = next(e["id"] for e in fault_links("local", sat) if e["peer"] == station)
-        start, end = 41.125, 48.375
+        start, end = 41.125, 55.375
         summary, _ = run_batch(dict(requests=[request("relay", at=40)],
                                     faults=[dict(target_type="link", target_id=link, start_s=start, end_s=end)]))
         self.assertEqual([e["time_s"] for e in summary["fault_events"]], [start, end])
@@ -261,4 +358,4 @@ class ConcurrentPhotoTest(unittest.TestCase):
         self.assertEqual(max(s["end_s"] for s in obs["downlink_segments"] if s["attempt"] == direct["attempt"]), start)
         delivery = next(e for e in obs["events"] if e["stage"] == "received")
         self.assertLess(delivery["time_s"], end)
-        self.assertEqual(delivery["bytes"], 1_000_003)
+        self.assertEqual(delivery["bytes"], 1536**2 + obs["original"]["metadata_bytes"])

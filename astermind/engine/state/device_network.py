@@ -249,7 +249,7 @@ class DeviceNetworkState(NetworkState):
                             f"physical allocation exceeds device terminal slots: {terminal}"
                         )
 
-    def _project(self):
+    def _project(self, changed_links=None):
         physical = self.physical
         self.revision = physical.revision if physical is not None else 0
         self.active_faults = {}
@@ -269,7 +269,7 @@ class DeviceNetworkState(NetworkState):
                    and physical.physical_attributes.link_store)
         if physical is not None:
             boundaries.update(t for t in physical.environment_times if t < self.end_s)
-            changes = (indexed.boundaries if indexed and indexed.boundaries is not None
+            changes = (indexed.boundaries if indexed and physical.revision == 0 and indexed.boundaries is not None
                        else (t for rows in physical.link_times.values() for t in rows))
             boundaries.update(t for t in changes if t < self.end_s)
             boundaries.update(
@@ -289,8 +289,13 @@ class DeviceNetworkState(NetworkState):
             for a, b in zip(ordered, ordered[1:])
         ]
         self.frame_times = [f["time_s"] for f in self.frames]
-        self.link_frames, self.link_times, self.events = {}, {}, []
-        for edge in self.edges:
+        if changed_links is None:
+            self.link_frames, self.link_times, self.events = {}, {}, []
+            edges = self.edges
+        else:
+            self.link_frames, self.link_times = dict(self.link_frames), dict(self.link_times)
+            edges = (self.edge_by_id[k] for link in changed_links for k in self._physical_ids.get(link, ()))
+        for edge in edges:
             metadata = self._meta[edge["link_id"]]
             physical_id = metadata.get("physical_link_id")
             if physical_id and indexed:

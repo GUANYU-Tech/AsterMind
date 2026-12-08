@@ -242,6 +242,8 @@ def write_physical_state(network, path, *, workers=1, progress=None):
                 network._set_attribute_boundaries()
             metadata.update(frames=network.frames, events=network.events,
                             link_frames=network.link_frames, allocation_checks=network.allocation_checks)
+            if network.pat_crossings:
+                metadata["pat_crossings"] = network.pat_crossings
             with closing(sqlite3.connect(temporary)) as db, db:
                 db.execute('INSERT INTO metadata VALUES (?)', (json.dumps(metadata, allow_nan=False),))
             temporary.replace(path)

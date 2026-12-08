@@ -58,30 +58,40 @@ class DetectorTests(unittest.TestCase):
     find_spec("Basilisk") and find_spec("PIL"), "requires the attitude visualization extra"
 )
 class ObservationPassTests(unittest.TestCase):
+    def test_late_receipt_fails_even_when_the_original_reaches_ground(self):
+        from viz.observation_lab import simulate
+        task = dict(id="late", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
+                    capture_s=100, delivery_deadline_s=101, yaw_pitch_roll_deg=[0,0,0])
+        row = simulate(dict(fixed_photo=task))["observation"]
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("received_late", [e["stage"] for e in row["events"]])
+        self.assertIn("delivery_deadline_missed", [e.get("reason") for e in row["events"]])
+        self.assertIn("image_unlocked", [e["stage"] for e in row["events"]])
+
     def test_contiguous_pointing_local_crop_then_remote_result(self):
         from viz.observation_lab import COMPUTE_ID, simulate
         from scipy.spatial.transform import Rotation
 
         a = dict(id="crop-a", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
-                 capture_s=100, image_bytes=10_000_001, yaw_pitch_roll_deg=[0,0,15], processing="crop")
+                 capture_s=100, yaw_pitch_roll_deg=[0,0,15], processing="crop")
         b = dict(a, id="compute-b", capture_s=112, yaw_pitch_roll_deg=[0,0,25],
                  processing="remote", compute_satellite=COMPUTE_ID)
         run = simulate(dict(fixed_photo=a, next_photo=b))
         first, second = (m["observation"] for m in run["missions"])
-        for row, size, owner in ((first, 2_000_001, a["satellite"]), (second, 5_000_001, COMPUTE_ID)):
+        for row, size, owner in ((first, (1536**2 + 4)//5, a["satellite"]), (second, 1536**2//2, COMPUTE_ID)):
             self.assertEqual(row["status"], "received", row["events"])
-            self.assertEqual(row["original"]["bytes"], a["image_bytes"])
-            self.assertEqual((row["product"]["bytes"], row["product"]["satellite"]), (size, owner))
+            self.assertEqual(row["original"]["metadata"]["data_bytes"], 1536**2)
+            self.assertEqual((row["product"]["metadata"]["data_bytes"], row["product"]["satellite"]), (size, owner))
             self.assertEqual(row["product"]["original_image_id"], row["original"]["id"])
-            self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), size)
+            self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), size + row["product"]["metadata_bytes"])
         events = {e["stage"]:e for e in second["events"]}
         for stage1, stage2 in zip(("captured","offload","input_received","processing","processed","downlink"),
                                   ("offload","input_received","processing","processed","downlink","received")):
             self.assertLessEqual(events[stage1]["time_s"], events[stage2]["time_s"])
         self.assertEqual(events["offload"]["path"], [a["satellite"]+"/terminal", COMPUTE_ID+"/terminal"])
         self.assertEqual(events["downlink"]["path"], [COMPUTE_ID+"/terminal", a["ground_station"]+"/terminal"])
-        self.assertAlmostEqual(sum(s["bytes"] for s in second["offload_segments"]), a["image_bytes"])
-        self.assertAlmostEqual(events["processed"]["time_s"]-events["processing"]["time_s"], a["image_bytes"]/2e6)
+        self.assertAlmostEqual(sum(s["bytes"] for s in second["offload_segments"]), second["original"]["bytes"])
+        self.assertAlmostEqual(events["processed"]["time_s"]-events["processing"]["time_s"], 1536**2/2e6)
         self.assertNotIn("returning", [e["stage"] for e in first["events"]])
         self.assertEqual((events["slewing"]["time_s"], events["settling"]["time_s"]), (100,110))
         for t, roll in [(83,0),(98,15),(100,15),(105,20),(110,25),(112,25),(137,0)]:
@@ -91,12 +101,12 @@ class ObservationPassTests(unittest.TestCase):
     def test_separated_shots_return_to_nadir_and_impossible_transition_preserves_first(self):
         from viz.observation_lab import simulate
         a = dict(id="compressed", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
-                 capture_s=80, image_bytes=1001, yaw_pitch_roll_deg=[0,0,15], processing="compress")
+                 capture_s=80, yaw_pitch_roll_deg=[0,0,15], processing="compress")
         for when, status in [(145,"received"), (85,"failed")]:
             b = dict(a, id="next", capture_s=when, yaw_pitch_roll_deg=[0,0,25])
             result = simulate(dict(fixed_photo=a, next_photo=b))
             first, second = (m["observation"] for m in result["missions"])
-            self.assertEqual(first["product"]["bytes"],201)
+            self.assertEqual(first["product"]["metadata"]["data_bytes"], (1536**2+4)//5)
             self.assertEqual(first["status"],"received")
             self.assertEqual(first["plan"]["nadir_s"],95)
             self.assertEqual(second["status"],status)
@@ -108,7 +118,7 @@ class ObservationPassTests(unittest.TestCase):
         from viz.observation_lab import simulate
 
         task = dict(id="timed-1", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
-                    capture_s=100, image_bytes=10_000_000, yaw_pitch_roll_deg=[0, 0, 15])
+                    capture_s=100, yaw_pitch_roll_deg=[0, 0, 15])
         run = simulate(dict(fixed_photo=task))
         row = run["observation"]
         self.assertEqual(run["cells"], 0)
@@ -116,12 +126,12 @@ class ObservationPassTests(unittest.TestCase):
         events = {e["stage"]: e["time_s"] for e in row["events"]}
         self.assertEqual(list(events), ["submitted", "awaiting_uplink", "uplink", "uplink_received",
             "slewing", "settling", "captured", "image_ready", "returning", "awaiting_downlink", "downlink",
-            "nadir", "received", "image_unlocked"])
+            "received", "image_unlocked", "nadir"])
         self.assertLess(events["uplink_received"], events["slewing"])
         self.assertEqual([events[k] for k in ("slewing", "settling", "captured", "nadir")], [83, 98, 100, 115])
-        self.assertEqual(row["product"]["bytes"], task["image_bytes"])
+        self.assertEqual(row["product"]["bytes"], 1536**2 + row["product"]["metadata_bytes"])
         self.assertAlmostEqual(sum(s["bytes"] for s in row["uplink_segments"]), 256)
-        self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), task["image_bytes"])
+        self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), row["product"]["bytes"])
         self.assertGreaterEqual(row["downlink_segments"][0]["start_s"], events["captured"])
         self.assertGreaterEqual(events["received"], row["downlink_segments"][-1]["end_s"])
         for time, angle in [(83, 0), (90, 7), (98, 15), (100, 15), (115, 0)]:
@@ -159,7 +169,7 @@ class ObservationPassTests(unittest.TestCase):
         from viz.observation_lab import simulate
 
         task = dict(id="roll-wait", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
-                    capture_s=100, image_bytes=10_000_000, yaw_pitch_roll_deg=[0, 0, 88])
+                    capture_s=100, yaw_pitch_roll_deg=[0, 0, 88])
         run = simulate(dict(fixed_photo=task))
         events = {e["stage"]: e["time_s"] for e in run["observation"]["events"]}
         self.assertEqual(run["observation"]["status"], "received")
@@ -168,7 +178,7 @@ class ObservationPassTests(unittest.TestCase):
         self.assertLess(run["contacts"][0][1], 100)
         self.assertGreater(run["contacts"][1][0], 100)
         self.assertAlmostEqual(events["downlink"], run["contacts"][1][0])
-        self.assertGreater(events["received"], events["downlink"] + 39.99)
+        self.assertGreater(events["received"], events["downlink"] + 1536**2 * 8 / 2e6 - 0.001)
 
     def test_raw_strip_waits_for_contact_and_delivers_the_rectangular_raster(self):
         from PIL import Image

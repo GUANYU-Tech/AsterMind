@@ -1,20 +1,21 @@
 export interface EventRow {
   stage: string; time_s: number; path?: string[]; bytes?: number; device?: string; station?: string; reason?: string
   satellite?:string; destination?:string; operation?:string
-  storage?:{device_id:string;used_blocks:number;total_blocks:number;free_blocks:number}
+  storage?:{device_id:string;free_bytes?:number;used_blocks:number;total_blocks:number;free_blocks:number}
 }
 export interface Mission {
-  request: {id: string; submitted_s:number; capture_s:number; processing:string; processing_demo?:{method:'compress'|'vlm'|'detect';duration_s?:number|null}; image_bytes?:number|null; ground_station:string; uplink_station?:string; target?:{name:string;lat_deg:number;lon_deg:number}}
-  plan: {status:string; reason?:string; blocking_tasks?:string[]; command?:{satellite:string;camera:string;compute_satellite?:string;yaw_pitch_roll_deg?:number[];image_bytes?:number}}
-  observation: {status:string;events:EventRow[];original?:{bytes:number;width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
+  request: {id: string; submitted_s:number; capture_s:number; latest_capture_s?:number|null; delivery_deadline_s?:number|null; processing:string; processing_demo?:{method:'compress'|'vlm'|'detect';duration_s?:number|null}; image_bytes?:number|null; ground_station:string; uplink_station?:string; target?:{name:string;lat_deg:number;lon_deg:number}}
+  plan: {status:string; reason?:string; blocking_tasks?:string[]; command?:{satellite:string;camera:string;capture_s?:number;compute_satellite?:string;yaw_pitch_roll_deg?:number[];image_bytes?:number}}
+  observation: {status:string;events:EventRow[];original?:{bytes:number;metadata_bytes?:number;metadata?:{format:string;data_bytes:number;width_pixels:number;height_pixels:number;bands:number;bits_per_sample:number};width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
 }
 export interface Batch {
   id:string;epoch:string;duration_s:number;scenario:string;missions:Mission[];stations:unknown[];counts:Record<string,number>;planning_wall_s:number
   source_batch?:string; faults?:Outage[]; fault_events?:(Outage & {kind:'fault_injected'|'fault_restored';time_s:number})[]
+  phase_wall_s?:Record<string,number>; total_wall_s?:number; pointing_rebuilds?:number
 }
 export interface Outage {target_type:'node'|'link';target_id:string;start_s:number;end_s:number}
 export interface Station {ingress_id:string;lat_deg:number;lon_deg:number;min_elevation_deg?:number}
-export interface Scene {actors:Record<string,{platform:{kind:string;devices:{id:string;kind:string}[]};frames:unknown[]}>;stations:Station[]}
+export interface Scene {actors:Record<string,{platform:{kind:string;devices:{id:string;kind:string;capacity_bytes?:number;block_size_bytes?:number}[]};frames:unknown[]}>;stations:Station[]}
 export interface Track {
   id:string;mission:Mission;service:{kind:string;start:number;end:number;path:string[]}[]
   intervals:{kind:string;start:number;end:number;path?:string[]}[]
@@ -45,5 +46,5 @@ export function replayUrl(id:string,task?:string,stage?:string) {
   const query=new URLSearchParams({batch:id})
   if(task) query.set('task',task)
   if(stage) query.set('stage',stage)
-  return '/v2/replay?'+query
+  return '/v1.1/replay?'+query
 }
