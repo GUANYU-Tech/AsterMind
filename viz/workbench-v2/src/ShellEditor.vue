@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import {computed,ref,watch} from 'vue'
+import {computed,reactive,ref,watch} from 'vue'
 import {tr} from './locale'
+import StorageSizeField from './StorageSizeField.vue'
+import ComputeThroughputField from './ComputeThroughputField.vue'
+import type {ThroughputPresetChoice} from './computeThroughput'
 import {copy,deviceName,family,members,type Device,type Shell,type Role} from './sceneEditor'
 const p=defineProps<{shells:Shell[];enabled:Record<Role,boolean>;catalog:Record<string,Device>}>()
 const chosen=ref<Role>('remote_sensing'),unit=ref(''),install=ref('camera')
@@ -8,6 +11,11 @@ const shell=computed(()=>p.shells.find(s=>s.kind===chosen.value)!)
 const nodes=computed(()=>members(shell.value))
 watch([chosen,nodes],()=>{if(!nodes.value.includes(unit.value))unit.value=''})
 const devices=computed(()=>shell.value.overrides[unit.value]??shell.value.devices)
+const throughputChoices=reactive(new WeakMap<Device,ThroughputPresetChoice>())
+function chooseThroughput(device:Device, choice:ThroughputPresetChoice|undefined){
+  if(choice) throughputChoices.set(device,choice)
+  else throughputChoices.delete(device)
+}
 function editUnit(){shell.value.overrides[unit.value]=copy(shell.value.devices)}
 function add(){
   const item=copy(p.catalog[install.value])
@@ -38,6 +46,23 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
 <label>{{tr('设备编号','Device ID')}}<input v-model.trim="d.id" required></label>
 <label>{{tr('功耗（W）','Power (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
 <label>{{tr('产热（W）','Heat (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.heat_w" @input="watts(d,'heat_w',$event)"></label>
-<button type="button" @click="devices.splice(i,1)" :aria-label="tr('卸下','Remove')+' '+d.id">×</button></div>
+<button type="button" @click="devices.splice(i,1)" :aria-label="tr('卸下','Remove')+' '+d.id">×</button>
+<div v-if="d.kind==='camera'" class="fields device-parameters">
+<label>{{tr('视场半角（°）','Half field of view (°)')}}<input v-model.number="d.half_fov_deg" type="number" required min="0.001" max="89.999" step="any"></label>
+<label>{{tr('每边像元数','Pixels per side')}}<input v-model.number="d.pixels" type="number" required min="2" max="8192" step="2"></label>
+<label>{{tr('记录几种光（波段数）','Spectral bands')}}<input v-model.number="d.bands" type="number" required min="1" max="256"></label>
+<label>{{tr('每种光用几位记录（bit）','Bits per band sample')}}<input v-model.number="d.bits_per_sample" type="number" required min="1" max="64"></label>
+</div>
+<ComputeThroughputField v-if="d.kind==='gpu'||d.kind==='cpu'" :key="chosen + '/' + unit + '/' + d.id"
+  v-model="d.effective_gops" :kind="d.kind" :preset-choice="throughputChoices.get(d)"
+  @update:preset-choice="chooseThroughput(d,$event)"/>
+<div v-if="d.kind==='storage'" :key="chosen + '/' + unit" class="fields device-parameters storage-parameters">
+<StorageSizeField v-model="d.capacity_bytes" :label="tr('容量','Capacity')" :unit-label="tr('容量单位','Capacity unit')"/>
+<StorageSizeField v-model="d.block_size_bytes" :label="tr('块大小','Block size')" :unit-label="tr('块大小单位','Block size unit')"
+  :max-bytes="d.capacity_bytes ?? 0"/>
+<label>{{tr('淘汰策略','Eviction policy')}}<select :value="d.eviction_policy ?? 'lru'" @change="d.eviction_policy='lru'">
+  <option value="lru">LRU</option>
+</select></label>
+</div></div>
 <div class="toolbar"><select v-model="install" :aria-label="tr('可安装设备','Device to install')"><option v-for="(_,k) in catalog" :key="k" :value="k">{{deviceName(String(k))}}</option></select>
 <button type="button" @click="add">＋ {{tr('安装设备','Install device')}}</button></div></fieldset></fieldset></template>

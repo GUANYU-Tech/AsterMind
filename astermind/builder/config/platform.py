@@ -53,6 +53,8 @@ class Device(Contract):
 class ComputeDevice(Device):
     """Processor installed on a satellite."""
 
+    effective_gops: Annotated[FiniteFloat, Field(ge=1e-6, le=1e9)] = 10
+
 
 class CPU(ComputeDevice):
     kind: Literal["cpu"] = "cpu"
@@ -72,7 +74,13 @@ class OpticalCamera(ImagingSensor):
     kind: Literal["camera"] = "camera"
     half_fov_deg: Annotated[FiniteFloat, Field(gt=0, lt=90)] = 4
     pixels: Annotated[int, Field(strict=True, ge=2, le=8192, multiple_of=2)] = 1024
+    bands: Annotated[int, Field(strict=True, ge=1, le=256)] = 1
+    bits_per_sample: Annotated[int, Field(strict=True, ge=1, le=64)] = 8
     gimbal: "AzElGimbal | None" = None
+
+    @property
+    def raw_image_bytes(self) -> int:
+        return (self.pixels ** 2 * self.bands * self.bits_per_sample + 7) // 8
 
     @model_validator(mode="after")
     def orient_camera_gimbal(self):
@@ -213,6 +221,15 @@ class GenericTerminal(Device):
 
 class Storage(Device):
     kind: Literal["storage"] = "storage"
+    capacity_bytes: Annotated[int, Field(strict=True, gt=0, le=2**53-1)] = 2**30
+    block_size_bytes: Annotated[int, Field(strict=True, gt=0, le=2**53-1)] = 2**20
+    eviction_policy: Literal["lru"] = "lru"
+
+    @model_validator(mode="after")
+    def fits_block(self):
+        if self.block_size_bytes > self.capacity_bytes:
+            raise ValueError("storage capacity must fit at least one block")
+        return self
 
 
 class NetworkSwitch(Device):

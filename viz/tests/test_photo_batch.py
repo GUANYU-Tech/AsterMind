@@ -35,7 +35,15 @@ class GlobalPhotoTest(unittest.TestCase):
         sites = {s["ingress_id"] for s in cfg["ground_ingresses"]}
         requests = demo_requests()
         self.assertTrue(100 <= len(sites) <= 200)
-        self.assertEqual(sum(n["role"] == "communication" for n in cfg["network"]["nodes"]), 24)
+        from viz.photo_batch import manifest_edges
+        spacecraft = {n["node_id"]: n["platform"]["kind"] for n in cfg["network"]["nodes"] if "platform" in n}
+        self.assertEqual(sum(kind == "remote_sensing" for kind in spacecraft.values()), 24)
+        self.assertEqual(sum(kind == "communication" for kind in spacecraft.values()), 24)
+        ground_links = [e for e in manifest_edges(cfg) if e["kind"] == "sgl"]
+        self.assertTrue(ground_links)
+        for edge in ground_links:
+            endpoint = next(n for n in (edge["endpoint_a"], edge["endpoint_b"]) if n not in sites)
+            self.assertEqual(spacecraft[endpoint], "communication")
         self.assertEqual(len(requests), 100)
         self.assertEqual(len({(r["target"]["lat_deg"], r["target"]["lon_deg"]) for r in requests}), 100)
         self.assertEqual({r["submitted_s"] for r in requests}, {0})
@@ -49,7 +57,7 @@ class GlobalPhotoTest(unittest.TestCase):
         from scipy.spatial.transform import Rotation
         from astermind.builder.config.observation import GroundTarget
         from astermind.builder.config.platform import OpticalCamera
-        from astermind.engine.photo_target import observed_target, target_angles
+        from astermind.engine.photo_target import find_capture_windows, observed_target, target_angles
         sat = "EO"
         p = np.array([6928.137, 0, 0])
         orbital = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
@@ -65,6 +73,97 @@ class GlobalPhotoTest(unittest.TestCase):
         self.assertTrue(usable)
         self.assertLess(recorded["pointing_error_deg"], 1e-4)
         self.assertIsNone(target_angles(model, sat, camera, target.model_copy(update={"lon_deg": 180}), 0))
+
+        aligned = body
+        model.start, model.end = 0, 4
+        model.pose = lambda n, t: (p, aligned if 1 <= t < 3 else orbital)
+        self.assertEqual(find_capture_windows(model, sat, camera, target, 0, 4), [(1, 3)])
+
+
+class ImageDeliveryTest(unittest.TestCase):
+    def test_custom_ground_access_and_processing_defaults(self):
+        from astermind.builder.config.observation import PhotoRequest
+        from astermind.builder.config.platform import GPU
+        from astermind.engine.photo_processing import estimate_processing
+        from viz.mission_scene import MissionScene, editor_defaults
+        from viz.photo_batch import fault_links
+
+        defaults = editor_defaults()
+        definition = {field: defaults[field] for field in MissionScene.model_fields}
+        station = definition["stations"][0]["ingress_id"]
+        links = fault_links("custom", station, definition)
+        self.assertEqual([link["peer"] for link in links], ["COM-01-01"])
+
+        compression = PhotoRequest.model_validate(request("fixed-compression", "local",
+            processing_demo=dict(method="compress", duration_s=.75, result_bytes=300_000)))
+        ratio = PhotoRequest.model_validate(request("fixed-ratio", "remote",
+            processing_demo=dict(method="compress", duration_s=.75, reduction_ratio=7.5)))
+        vlm = PhotoRequest.model_validate(request("calibrated-vlm", "remote",
+            processing_demo=dict(method="vlm", result_bytes=512)))
+        device = GPU(id="processor", effective_gops=1_000)
+        self.assertEqual(estimate_processing(compression, 1536**2, device), (.75, 300_000, "image"))
+        self.assertEqual(estimate_processing(ratio, 1536**2, device), (.75, 314_573, "image"))
+        elapsed, size, kind = estimate_processing(vlm, 1536**2, device)
+        self.assertAlmostEqual(elapsed, 1.8874368)
+        self.assertEqual((size, kind), (512, "text"))
+
+    def test_camera_size_is_used_for_both_delivery_paths(self):
+        raw = request("camera-size", at=95, imaging_candidates=["SW-EO-01"])
+        remote = request("model-result", "remote", at=95, imaging_candidates=["SW-EO-02"],
+                         processing_profile=dict(model_id="demo-vlm", duration_s=3,
+                                                 result_type="text", result_bytes=512))
+        for task in (raw, remote):
+            del task["image_bytes"]
+        batch, _ = run_batch(dict(requests=[raw, remote]))
+        self.assertEqual(batch["audit"], [])
+        for mission in batch["missions"]:
+            self.assertEqual(mission["observation"]["status"], "received", mission)
+            plan = mission["plan"]
+            row = mission["observation"]
+            events = {event["stage"]: event for event in row["events"]}
+            original = row["original"]
+            self.assertEqual(original["bytes"], 1536 ** 2)
+            self.assertEqual(plan["command"]["image_bytes"], original["bytes"])
+            self.assertEqual(events["image_ready"]["storage"]["used_blocks"], 3)
+            self.assertEqual(events["image_unlocked"]["time_s"], events["received"]["time_s"])
+            self.assertEqual(events["image_unlocked"]["storage"]["used_blocks"], 3)
+            if mission["request"]["processing"] == "raw":
+                self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), original["bytes"])
+            else:
+                self.assertAlmostEqual(sum(s["bytes"] for s in row["offload_segments"]), original["bytes"])
+                self.assertEqual(row["product"]["result_type"], "text")
+                self.assertEqual(row["product"]["model_id"], "demo-vlm")
+                self.assertAlmostEqual(events["processed"]["time_s"] - events["processing"]["time_s"], 3)
+                self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), 512)
+                self.assertEqual(plan["stages"]["downlink"]["bytes"], 512)
+
+
+    def test_processing_demo_uses_device_throughput_and_output_type(self):
+        raw_bytes = 1536 ** 2
+        compression = request("demo-compress", "remote", at=95, imaging_candidates=["SW-EO-01"],
+                              processing_demo=dict(method="compress", operations_per_byte=4000,
+                                                   reduction_ratio=4))
+        vlm = request("demo-vlm", "remote", at=95, imaging_candidates=["SW-EO-02"],
+                      processing_demo=dict(method="vlm", operations_per_byte=12000, result_bytes=512))
+        for task in (compression, vlm):
+            del task["image_bytes"]
+        batch, _ = run_batch(dict(requests=[compression, vlm]))
+        self.assertEqual(batch["counts"], {"received": 2})
+        self.assertEqual(batch["audit"], [])
+        for mission, result_type, result_bytes, operations in zip(
+            batch["missions"], ("image", "text"), (raw_bytes // 4, 512), (4000, 12000)
+        ):
+            plan = mission["plan"]
+            row = mission["observation"]
+            product = row["product"]
+            self.assertEqual(product["effective_gops"], 10)
+            expected_seconds = raw_bytes * operations / 10e9
+            self.assertAlmostEqual(product["estimated_duration_s"], expected_seconds)
+            self.assertEqual((product["result_type"], product["bytes"]), (result_type, result_bytes))
+            execution = {e["stage"]: e["time_s"] for e in row["events"]}
+            self.assertAlmostEqual(execution["processed"] - execution["processing"], expected_seconds)
+            self.assertEqual(plan["stages"]["downlink"]["bytes"], result_bytes)
+            self.assertAlmostEqual(sum(s["bytes"] for s in row["downlink_segments"]), result_bytes)
 
 
 class ConcurrentPhotoTest(unittest.TestCase):

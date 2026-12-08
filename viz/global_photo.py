@@ -1,6 +1,7 @@
 """Reproducible global M1 workload. City coordinates are nominal simulated sites."""
 from copy import deepcopy
 from functools import lru_cache
+from itertools import product
 
 import numpy as np
 
@@ -169,13 +170,23 @@ def stations():
 def scenario():
     elements = walker_delta_elements(name="EO", altitude_km=550, inclination_deg=75, planes=6,
         satellites_per_plane=4, walker_phase=1, epoch_utc=EPOCH, u0_deg=13).to_dict()
-    nodes = []
+    nodes, relays, imaging_links = [], [], []
     seed = list(elements["satellites"])
     for i, row in enumerate(seed):
         sat = row["satellite_id"] = f"EO-{i//4+1:02d}-{i%4+1:02d}"
         platform = dict(deepcopy(DEFAULT_SATELLITE), id=sat)
-        platform["devices"].append(dict(id="ISL-F", kind="laser", mount=dict(position_m=[.6,0,0],axis=[1,0,0])))
+        forward = dict(id="ISL-F", kind="laser", mount=dict(position_m=[.6,0,0],axis=[1,0,0]))
+        aft = dict(id="ISL-A", kind="laser", mount=dict(position_m=[-.6,0,0],axis=[-1,0,0]))
+        platform["devices"].extend([forward, aft])
         nodes.append(dict(node_id=sat, role="communication", platform=platform))
+        relay = f"COM-{i//4+1:02d}-{i%4+1:02d}"
+        elements["satellites"].append(dict(row, satellite_id=relay, satnum=200+i,
+                                           mean_anomaly_deg=(row["mean_anomaly_deg"]-.6)%360))
+        relay_platform = dict(id=relay, kind="communication", body_radius_m=.5,
+                              devices=[platform["devices"][1], forward, aft])
+        nodes.append(dict(node_id=relay, role="communication", platform=relay_platform))
+        relays.append(relay)
+        imaging_links.append((sat, relay))
         if i%4 == 0:
             cpu = f"CPU-{i//4+1:02d}"
             elements["satellites"].append(dict(row, satellite_id=cpu, satnum=100+i,
@@ -185,8 +196,10 @@ def scenario():
     nodes.extend(dict(node_id=s["ingress_id"],role="ground",sgl_terminals=4) for s in sites)
     return dict(schema_version="orbitserve.network_experiment.v1", elements=elements,
         time=dict(epoch_utc=EPOCH,duration_s=SPAN,step_s=10),ground_ingresses=sites,
-        network=dict(nodes=nodes,ground_roles=["communication","compute"],communication_topology="explicit",
-                     link_profiles=dict(sgl=dict(bandwidth_bps=2e6,setup_time_s=.1,max_distance_km=2500),
+        network=dict(nodes=nodes,ground_roles=[],communication_topology="explicit",
+                     explicit_pairs=[*imaging_links, *product((s["ingress_id"] for s in sites), relays)],
+                     link_profiles=dict(communication_isl=dict(bandwidth_bps=20e6,setup_time_s=2,max_distance_km=4000),
+                                        sgl=dict(bandwidth_bps=2e6,setup_time_s=.1,max_distance_km=2500),
                                         cross_layer=dict(bandwidth_bps=20e6,setup_time_s=2,max_distance_km=4000))))
 
 
@@ -199,7 +212,8 @@ def demo_requests():
     sites=cfg["ground_ingresses"]
     coords=np.array([ground_position_km(s) for s in sites])
     pos={(s.satellite_id,s.time_s):np.array(s.position_itrs_km) for s in trace.samples}
-    eo=sorted(n["node_id"] for n in cfg["network"]["nodes"] if n["role"]=="communication")
+    eo=sorted(n["node_id"] for n in cfg["network"]["nodes"]
+              if n.get("platform", {}).get("kind")=="remote_sensing")
     requests=[]
     for i in range(100):
         node=eo[i%len(eo)]

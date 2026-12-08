@@ -1,11 +1,12 @@
 export interface EventRow {
   stage: string; time_s: number; path?: string[]; bytes?: number; device?: string; station?: string; reason?: string
   satellite?:string; destination?:string; operation?:string
+  storage?:{device_id:string;used_blocks:number;total_blocks:number;free_blocks:number}
 }
 export interface Mission {
-  request: {id: string; submitted_s:number; capture_s:number; processing:string; image_bytes:number; ground_station:string; uplink_station?:string; target?:{name:string;lat_deg:number;lon_deg:number}}
-  plan: {status:string; reason?:string; blocking_tasks?:string[]; command?:{satellite:string;camera:string;compute_satellite?:string;yaw_pitch_roll_deg?:number[]}}
-  observation: {status:string;events:EventRow[];uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
+  request: {id: string; submitted_s:number; capture_s:number; processing:string; processing_demo?:{method:'compress'|'vlm'|'detect';duration_s?:number|null}; image_bytes?:number|null; ground_station:string; uplink_station?:string; target?:{name:string;lat_deg:number;lon_deg:number}}
+  plan: {status:string; reason?:string; blocking_tasks?:string[]; command?:{satellite:string;camera:string;compute_satellite?:string;yaw_pitch_roll_deg?:number[];image_bytes?:number}}
+  observation: {status:string;events:EventRow[];original?:{bytes:number;width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
 }
 export interface Batch {
   id:string;epoch:string;duration_s:number;scenario:string;missions:Mission[];stations:unknown[];counts:Record<string,number>;planning_wall_s:number

@@ -6,10 +6,12 @@ import {tr} from './locale'
 import ShellEditor from './ShellEditor.vue'
 import StationEditor from './StationEditor.vue'
 import DraftOutage from './DraftOutage.vue'
+import StorageSizeField from './StorageSizeField.vue'
 
 type Panel='fleet'|'stations'|'faults'|'requests'
-type Request={key:number;id:string;capture_s:number;submitted_s:number;image_bytes:number;lat:number;lon:number;
-  processing:string;uplink_station:string;ground_station:string}
+type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:number;lon:number;
+  requirement:'raw'|'compress'|'vlm'; execution:'local'|'remote'; uplink_station:string;ground_station:string;
+  compressOutput:'fixed'|'ratio'; compressedBytes?:number; compressionRatio:number; compressSeconds:number; textBytes:number}
 const panels:Record<Panel,[string,string]>={fleet:['星座与设备','Constellations and devices'],stations:['地面站','Ground stations'],
   faults:['故障注入','Fault injection'],requests:['拍摄请求','Imaging requests']}
 const pane=ref<Panel>('fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
@@ -33,8 +35,9 @@ async function load(){
 }
 function addRequest(){
   const key=++sequence,station=siteIds.value[0]
-  requests.value.push({key,id:'OBS-'+String(key).padStart(3,'0'),submitted_s:0,capture_s:95,image_bytes:1000000,
-    uplink_station:station,ground_station:station,processing:'raw',lat:30.274,lon:120.155})
+  requests.value.push({key,id:'OBS-'+String(key).padStart(3,'0'),submitted_s:0,capture_s:95,
+    uplink_station:station,ground_station:station,requirement:'raw',execution:'local',lat:30.274,lon:120.155,
+    compressOutput:'fixed',compressedBytes:512_000,compressionRatio:4,compressSeconds:1,textBytes:512})
   selected.value=requests.value.length-1
 }
 watch(siteIds,(ids,previous)=>{
@@ -45,6 +48,15 @@ watch(siteIds,(ids,previous)=>{
   }
 })
 function removeRequest(){requests.value.splice(selected.value,1);selected.value=Math.min(selected.value,requests.value.length-1)}
+function requestPayload({key,lat,lon,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,...fields}:Request){
+  const target={name:fields.id,lat_deg:lat,lon_deg:lon}
+  if(requirement==='raw')return {...fields,target,processing:'raw'}
+  const processing_demo=requirement==='compress'
+    ? {method:requirement,duration_s:compressSeconds,
+      ...(compressOutput==='fixed'?{result_bytes:compressedBytes}:{reduction_ratio:compressionRatio})}
+    : {method:requirement,result_bytes:textBytes}
+  return {...fields,target,processing:execution,processing_demo}
+}
 function addFault(){faults.value.push({key:++sequence,target_type:'node',target_id:siteIds.value[0],start_s:0,end_s:definition.value.duration_s})}
 function fail(at:Panel,reason:string){pane.value=at;throw Error(reason)}
 async function run(example=false){
@@ -54,7 +66,8 @@ async function run(example=false){
     let body:unknown={demo:'global-photo-v1'}
     if(!example){
       const d=definition.value
-      if(!d.shells.length)fail('fleet',tr('请至少启用一个星座','Enable at least one constellation'))
+      if(!enabled.value.communication)fail('fleet',tr('星地接入需要启用通信星座','Enable the relay constellation for ground access'))
+      if(!enabled.value.remote_sensing)fail('fleet',tr('请启用遥感星座完成拍摄','Enable the imaging constellation to take photos'))
       if(new Set(siteIds.value).size!==siteIds.value.length)fail('stations',tr('站点编号重复','Station IDs must be unique'))
       if(faults.value.some(f=>!f.target_id||f.target_type==='node'&&!nodes.value.includes(f.target_id)||!(0<=f.start_s&&f.start_s<f.end_s&&f.end_s<=d.duration_s)))
         fail('faults',tr('请检查故障对象及中断、恢复时刻','Check the outage target and interval'))
@@ -70,9 +83,21 @@ async function run(example=false){
           selected.value=i;fail('requests',tr('请检查请求编号、站点和拍摄时刻','Check the request ID, stations and exposure time'))
         }
         ids.add(r.id)
+        if(r.requirement!=='raw'&&r.execution==='remote'&&!enabled.value.compute){
+          fail('fleet',tr('请选择遥感星处理或启用计算星座','Choose processing on the imaging satellite or enable the compute constellation'))
+        }
+        if(r.requirement==='compress'){
+          const validOutput=r.compressOutput==='fixed'?!!r.compressedBytes:Number.isFinite(r.compressionRatio)&&r.compressionRatio>=1
+          if(!validOutput||!Number.isFinite(r.compressSeconds)||r.compressSeconds<0.000001){
+            selected.value=i;fail('requests',tr('请检查压缩后大小或压缩比，以及每幅图的处理时间','Check the compressed size or ratio and the processing time per image'))
+          }
+        }
+        if(r.requirement==='vlm'&&(!Number.isSafeInteger(r.textBytes)||r.textBytes<1)){
+          selected.value=i;fail('requests',tr('请填写文字结果大小','Enter the text result size'))
+        }
       }
       body={scenario:'custom',definition:d,faults:faults.value.map(({key,...f})=>f),
-        requests:requests.value.map(({key,lat,lon,...r})=>({...r,target:{name:r.id,lat_deg:lat,lon_deg:lon}}))}
+        requests:requests.value.map(requestPayload)}
     }
     busy.value=true
     const batch=await post<{id:string}>('/photo-batch/run',body)
@@ -103,18 +128,38 @@ onMounted(load)
 <div class="toolbar"><button type="button" @click="addFault">＋ {{tr('添加通信故障','Add outage')}}</button><button type="button" @click="pane='requests'">{{tr('填写拍摄请求','Configure requests')}} →</button></div></div>
 <div v-show="pane==='requests'" data-pane="requests" class="editor-stack"><div class="section-title"><h2>{{tr('拍摄请求','Imaging requests')}}</h2>
 <button type="button" @click="addRequest" :disabled="requests.length>=1000">＋ {{tr('添加请求','Add request')}}</button></div>
-<p class="subtle">{{tr('指定地面目标和交付方式。调度器根据可见窗口、设备和任务冲突选择拍摄星及处理星。','Specify the ground target and deliverable. The scheduler selects spacecraft using visibility, equipment and bookings.')}}</p>
+<p class="subtle">{{tr('原图大小按选中的相机规格计算。地面站通过通信星座接入。','Image size follows the selected camera. Ground stations connect through relay satellites.')}}</p>
 <div class="toolbar"><select v-model="selected" :aria-label="tr('编辑请求','Request to edit')"><option v-for="(r,i) in requests" :key="r.key" :value="i">{{r.id}}</option></select>
 <button v-if="requests.length>1" type="button" @click="removeRequest">{{tr('移除请求','Remove request')}}</button></div>
 <div class="fields"><label>{{tr('请求编号','Request ID')}}<input required v-model.trim="active.id"></label>
-<label>{{tr('原图大小（字节）','Original size (bytes)')}}<input v-model.number="active.image_bytes" type="number" required min="1" max="9007199254740991"></label>
 <label>{{tr('目标纬度（°）','Target latitude (°)')}}<input type="number" v-model.number="active.lat" required step="any" min="-90" max="90"></label>
 <label>{{tr('目标经度（°）','Target longitude (°)')}}<input type="number" v-model.number="active.lon" required step="any" min="-180" max="180"></label>
 <label>{{tr('提交时刻（秒）','Submission time (s)')}}<input type="number" v-model.number="active.submitted_s" required min="0" :max="active.capture_s" step="any"></label>
 <label>{{tr('拍摄时刻（秒）','Exposure time (s)')}}<input type="number" v-model.number="active.capture_s" required min="0.000001" :max="data.duration_s" step="any"></label>
 <label>{{tr('上注站','Uplink station')}}<select v-model="active.uplink_station" required><option v-for="s in siteIds" :key="s">{{s}}</option></select></label>
 <label>{{tr('接收站','Receiving station')}}<select v-model="active.ground_station" required><option v-for="s in siteIds" :key="s">{{s}}</option></select></label>
-<label>{{tr('交付方式','Delivery mode')}}<select v-model="active.processing"><option value="raw">{{tr('原图回传','Original image')}}</option><option value="crop">{{tr('本星裁剪','Onboard crop')}}</option><option value="compress">{{tr('本星压缩','Onboard compression')}}</option><option value="remote">{{tr('跨星处理','Offloaded processing')}}</option></select></label></div>
+</div>
+<div class="fields" :key="active.key">
+<label>{{tr('任务需求','Task requirement')}}<select v-model="active.requirement">
+<option value="raw">{{tr('原图回传','Return original image')}}</option>
+<option value="compress">{{tr('裁剪／压缩','Crop or compress')}}</option>
+<option value="vlm">{{tr('VLM','VLM')}}</option>
+</select></label>
+<label v-if="active.requirement!=='raw'">{{tr('执行方式','Where to process')}}<select v-model="active.execution">
+<option value="local">{{tr('遥感星处理','On the imaging satellite')}}</option>
+<option value="remote">{{tr('计算星处理','On a compute satellite')}}</option>
+</select></label>
+<template v-if="active.requirement==='compress'">
+<label>{{tr('压缩后形式','Compressed output mode')}}<select v-model="active.compressOutput">
+<option value="fixed">{{tr('固定大小','Fixed size')}}</option>
+<option value="ratio">{{tr('固定比例','Fixed ratio')}}</option>
+</select></label>
+<StorageSizeField v-if="active.compressOutput==='fixed'" v-model="active.compressedBytes" :label="tr('压缩后大小','Compressed size')" :unit-label="tr('压缩后大小单位','Compressed size unit')"/>
+<label v-else>{{tr('压缩比（原图大小 ÷ 结果大小）','Compression ratio (original size ÷ output size)')}}<input v-model.number="active.compressionRatio" type="number" required min="1" step="any"></label>
+<label>{{tr('每幅图处理时间（秒）','Processing time per image (s)')}}<input v-model.number="active.compressSeconds" type="number" required min="0.000001" step="any"></label>
+</template>
+<label v-if="active.requirement==='vlm'">{{tr('文字结果大小（Byte）','Text result size (Byte)')}}<input v-model.number="active.textBytes" type="number" required min="1" max="9007199254740991" step="1"></label>
+</div>
 <div><button class="cta" type="submit">{{tr('调度并运行','Schedule and run')}} →</button></div></div>
 </section></div></fieldset></form>
 <p v-if="busy" role="status">{{tr('正在生成物理拓扑、计算姿态并调度任务…','Generating topology, solving attitude and scheduling requests…')}}</p>

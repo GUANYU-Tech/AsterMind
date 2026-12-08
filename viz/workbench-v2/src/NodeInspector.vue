@@ -34,7 +34,7 @@ function role(m:Mission){
 function detail(e:EventRow,m:Mission){
   const path=pathNodes(e.path).map(id=>nodeName(id,p.scene)).join(' → ')
   const peer=e.stage==='received'?nodeName(m.request.ground_station,p.scene):''
-  return [path||peer,e.operation&&label(e.operation),e.device,e.bytes!=null?e.bytes.toLocaleString()+' B':'',e.reason&&label(e.reason)].filter(Boolean).join(' · ')
+  return [path||peer,e.operation&&label(e.operation),e.device,e.bytes!=null?e.bytes.toLocaleString()+' Byte':'',e.reason&&label(e.reason)].filter(Boolean).join(' · ')
 }
 </script>
 <template><section class="card inspector node-detail">

@@ -77,7 +77,7 @@ function select(id){
     $('selected').textContent=id;
     const why=plan.reason||row.events.find(e=>e.stage==='failed')?.reason;
     $('decision').textContent=why ? label(reasons,why)+(plan.blocking_tasks?.length?' · 冲突请求 '+plan.blocking_tasks.join('、'):'') :
-        operations[m.request.processing]+' · '+m.request.image_bytes.toLocaleString()+' B → '+(row.product?.bytes??0).toLocaleString()+' B';
+        operations[m.request.processing]+' · '+((row.original?.bytes??m.plan.command?.image_bytes??m.request.image_bytes)?.toLocaleString()??'—')+' Byte → '+(row.product?.bytes??0).toLocaleString()+' Byte';
     $('selectedChip').textContent=id+' · '+(why?$('decision').textContent:[m.plan.command?.satellite,operations[m.request.processing],m.plan.command?.compute_satellite].filter(Boolean).join(' · '));
     $('globe').hidden=!plan.command;
     $('globe').href='/observation?'+new URLSearchParams({mode:'fixed',batch:batch.id,task:id});
@@ -117,7 +117,7 @@ function paint(){
     $('uploadBytes').value=Math.min(1,sent/total);
     const state=upload?(t<upload.start?'待上注':t>=upload.arrival?'星上已收齐':t>=upload.end?'已发送':'正在上注'):
         selected.plan.status==='rejected'?'排期拒绝':'未发送';
-    $('uploadState').textContent=state+' · '+Math.round(sent)+' / '+total+' B';
+    $('uploadState').textContent=state+' · '+Math.round(sent)+' / '+total+' Byte';
     for(const [cell,events] of visible){
         let stage='pending';
         for(const e of events){

@@ -5,13 +5,14 @@ from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat, model_validator
 
-from astermind.builder.config.platform import InstalledDevice, read_platform
+from astermind.builder.config.platform import CPU, InstalledDevice, read_platform
 from astermind.builder.orbit import walker_delta_elements
 from astermind.builder.orbit.sgp4.geometry import Sgp4GroundIngress
 from astermind.common.contracts import Contract, Identifier
 from viz.observation_lab import DEFAULT_SATELLITE, EPOCH, STATION, compute_platform, orbit
 
 PREFIX = {"remote_sensing": "EO", "compute": "CPU", "communication": "COM"}
+DEMO_EFFECTIVE_GOPS = 1_000
 
 
 class Shell(Contract):
@@ -41,6 +42,8 @@ class MissionScene(Contract):
             raise ValueError("卫星数超出轨道模型支持的卫星编号范围")
         if len({s.kind for s in self.shells}) != len(self.shells):
             raise ValueError("同一星座类型重复")
+        if not any(s.kind == "communication" for s in self.shells):
+            raise ValueError("星地接入需要启用通信星座")
         if len({s.ingress_id for s in self.stations}) != len(self.stations):
             raise ValueError("地面站编号重复")
         return self
@@ -84,23 +87,27 @@ class MissionScene(Contract):
         laser = dict(bandwidth_bps=20e6, setup_time_s=2, max_distance_km=4000)
         return dict(schema_version="orbitserve.network_experiment.v1", elements=elements,
             time=dict(epoch_utc=EPOCH, duration_s=self.duration_s, step_s=self.step_s), ground_ingresses=sites,
-            network=dict(nodes=nodes, ground_roles=["communication", "compute"],
-                communication_topology="grid" if grid else "explicit", communication_grid_shape=grid,
-                explicit_pairs=list(product(imagers, relays)), link_profiles=dict(communication_isl=laser,
+            network=dict(nodes=nodes, ground_roles=[],
+                communication_topology="grid", communication_grid_shape=grid,
+                explicit_pairs=[*product(imagers, relays), *product((site["ingress_id"] for site in sites), relays)],
+                link_profiles=dict(communication_isl=laser,
                     cross_layer=laser, sgl=dict(bandwidth_bps=2e6, setup_time_s=.1, max_distance_km=2500))))
 
 
 def editor_defaults():
     from viz.global_photo import stations
     base = orbit()[0].satellites[0]
-    camera, rf, gpu, storage = DEFAULT_SATELLITE["devices"]
+    imager = read_platform(DEFAULT_SATELLITE)
+    camera, rf, gpu, storage = (d.model_dump(mode="json", exclude_none=True) for d in imager.devices)
+    storage.update(capacity_bytes=10**9, block_size_bytes=10**6)
     forward = dict(id="ISL-F", kind="laser", mount=dict(position_m=[.6,0,0],axis=[1,0,0]))
-    compute = compute_platform("template")["devices"]
-    devices = dict(remote_sensing=[camera, rf, gpu, storage, forward], compute=compute,
+    compute = [d.model_dump(mode="json", exclude_none=True) for d in read_platform(compute_platform("template")).devices]
+    gpu["effective_gops"] = compute[0]["effective_gops"] = DEMO_EFFECTIVE_GOPS
+    devices = dict(remote_sensing=[camera, rf, gpu, storage, forward, compute[1]], compute=compute,
                    communication=[rf, forward, compute[1]])
     return dict(duration_s=180, step_s=2, stations=[dict(STATION, min_elevation_deg=30)],
         station_catalog=stations(), device_catalog={d["kind"]: d for d in [camera, rf, gpu, storage, forward,
-            dict(id="CPU",kind="cpu"),dict(id="SWITCH",kind="switch"),
+            CPU(id="CPU").model_dump(mode="json", exclude_none=True),dict(id="SWITCH",kind="switch"),
             dict(id="SAR",kind="sar",mount=camera["mount"])]},
         shells=[dict(kind=kind, planes=1, satellites_per_plane=1, altitude_km=550, inclination_deg=53,
             walker_phase=0, raan0_deg=base.raan_deg, u0_deg=base.mean_anomaly_deg+offset,
