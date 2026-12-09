@@ -87,11 +87,12 @@ def daily_workload(count):
     return dict(scenario="custom", definition=definition, replay_step_s=60, requests=requests)
 
 
-def measure(count, output):
-    workload = daily_workload(count)
+def measure(count, output, *, workload=None, **options):
+    if workload is None:
+        workload = daily_workload(count)
     (output / f"input-{count}.json").write_text(json.dumps(workload, indent=2), encoding="utf-8")
     print(f"Starting {count} exposures over {DURATION_S} simulated seconds", flush=True)
-    summary = save(workload)
+    summary = save(workload, **options)
     replay = replay_scene(summary["id"])
     frames = {key: len(actor["frames"]) for key, actor in replay["actors"].items()}
     if summary["duration_s"] != DURATION_S or not frames or any(
@@ -105,7 +106,8 @@ def measure(count, output):
     exposures = []
     for mission in summary["missions"]:
         row = mission["observation"]
-        product = mission["request"]["id"].split("-", 1)[0]
+        demo = mission["request"].get("processing_demo")
+        product = "raw" if not demo else "qwen" if demo["qwen_vl"] else demo["method"]
         routes[product][row["status"]] += 1
         events = {event["stage"]: event for event in row["events"]}
         raw_bytes += events.get("captured", {}).get("bytes", 0)
@@ -123,7 +125,8 @@ def measure(count, output):
                   capture_span_s=[min(exposures), max(exposures)] if exposures else None,
                   captured_bytes=raw_bytes, received_bytes=downlink_bytes,
                   wall_s=summary["total_wall_s"], simulation_wall_s=summary["simulation_wall_s"],
-                  phases_s=summary["phase_wall_s"], pointing_updates=summary["pointing_rebuilds"])
+                  phases_s=summary["phase_wall_s"], pointing_updates=summary["pointing_rebuilds"],
+                  communication_frames=summary["communication_frames"])
     (output / f"report-{count}.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report), flush=True)
     if summary["audit"] or len(summary["missions"]) != count or any(not route["received"] for route in routes.values()):

@@ -10,7 +10,12 @@ watchEffect(()=>{
 const stages:Record<string,[string,string]>={
   delivery_deadline_missed:['无法在交付截止前收齐','Ground receipt deadline missed'],received_late:['地面逾期收齐','Received after deadline'],
   no_camera:['没有可用于拍摄的光学相机','No eligible optical camera'],no_image_processor:['没有可用的图像处理设备','No image processor'],
+  vlm_invalid_rgb_bands:['请检查 RGB 波段编号与相机波段数是否匹配','Check the RGB band mapping against the camera'],
+  vlm_requires_image_size:['缺少相机原图尺寸','Camera image size is unavailable'],
+  vlm_context_exceeded:['视觉、文本输入和输出 token 合计超过模型上限','The image, text input, and output tokens exceed the model context limit'],
+  processor_wait:['等待算力设备','Waiting for compute device'],
   vlm_requires_rgb:['VLM 需要三波段 RGB 相机','The VLM requires a three-band RGB camera'],
+  vlm_requires_supported_gpu:['执行星需配置 H200 SXM 或沐曦 C500','The processing satellite needs an H200 SXM or MetaX C500'],
   vlm_requires_h200:['执行星需要配置 H200 SXM','The processing satellite needs an H200 SXM'],
   earthdial_requires_rgb:['EarthDial 需要三波段 RGB 相机','EarthDial requires a three-band RGB camera'],
   earthdial_requires_h200:['执行星需要配置 H200 SXM','The processing satellite needs an H200 SXM'],

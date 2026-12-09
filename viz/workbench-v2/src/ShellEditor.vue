@@ -3,8 +3,8 @@ import {computed,reactive,ref,watch} from 'vue'
 import {tr} from './locale'
 import StorageSizeField from './StorageSizeField.vue'
 import ComputeThroughputField from './ComputeThroughputField.vue'
-import type {ThroughputPresetChoice} from './computeThroughput'
-import {copy,deviceName,family,members,type Device,type Shell,type Role} from './sceneEditor'
+import {computePresets,type ThroughputPresetChoice} from './computeThroughput'
+import {copy,deviceName,family,members,type Device,type FastRoofline,type Shell,type Role} from './sceneEditor'
 const p=defineProps<{shells:Shell[];enabled:Record<Role,boolean>;catalog:Record<string,Device>}>()
 const chosen=ref<Role>('remote_sensing'),unit=ref(''),install=ref('camera')
 const shell=computed(()=>p.shells.find(s=>s.kind===chosen.value)!)
@@ -12,13 +12,19 @@ const nodes=computed(()=>members(shell.value))
 watch([chosen,nodes],()=>{if(!nodes.value.includes(unit.value))unit.value=''})
 const devices=computed(()=>shell.value.overrides[unit.value]??shell.value.devices)
 const throughputChoices=reactive(new WeakMap<Device,ThroughputPresetChoice>())
+function hasVlmProfile(device:Device){return Boolean(device.hardware_id&&computePresets.gpu.some(preset=>preset.vlmHardwareId===device.hardware_id))}
+function defaultHbmPercent(device:Device){return device.hardware_id==='nvidia_h200'?96:100}
 function chooseThroughput(device:Device, choice:ThroughputPresetChoice|undefined){
   if(choice) throughputChoices.set(device,choice)
   else throughputChoices.delete(device)
   if(device.kind==='gpu'){
-    if(choice?.id==='h200-sxm') device.hardware_id='nvidia_h200'
-    else if(device.hardware_id==='nvidia_h200') delete device.hardware_id
+    const hardware=computePresets.gpu.find(preset=>preset.id===choice?.id)?.vlmHardwareId
+    if(hardware) device.hardware_id=hardware
+    else if(hasVlmProfile(device)) delete device.hardware_id
   }
+}
+function setRoofline(device:Device,key:keyof FastRoofline,event:Event){
+  device.fast_roofline={tensor_percent:70,hbm_percent:defaultHbmPercent(device),...device.fast_roofline,[key]:(event.target as HTMLInputElement).valueAsNumber}
 }
 function editUnit(){
   const cloned=copy(shell.value.devices)
@@ -67,8 +73,16 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
 <ComputeThroughputField v-if="d.kind==='gpu'||d.kind==='cpu'" :key="chosen + '/' + unit + '/' + d.id"
   v-model="d.effective_gops" :kind="d.kind" :preset-choice="throughputChoices.get(d)"
   @update:preset-choice="chooseThroughput(d,$event)"/>
-<div v-if="d.kind==='gpu'&&d.hardware_id==='nvidia_h200'" class="fields device-parameters">
-<label>{{tr('千问每批最多请求数','Qwen requests per batch')}}<select :value="d.qwen_max_batch_size??1"
+<div v-if="d.kind==='gpu'&&hasVlmProfile(d)" class="fields device-parameters">
+<label>{{tr('Fast Mode 算力利用率（%）','Fast Mode tensor utilization (%)')}}
+  <input type="number" required min="0.000001" max="100" step="any"
+    :value="d.fast_roofline?.tensor_percent ?? 70" @input="setRoofline(d,'tensor_percent',$event)">
+</label>
+<label>{{tr('Fast Mode 显存带宽利用率（%）','Fast Mode HBM bandwidth utilization (%)')}}
+  <input type="number" required min="0.000001" max="100" step="any"
+    :value="d.fast_roofline?.hbm_percent ?? defaultHbmPercent(d)" @input="setRoofline(d,'hbm_percent',$event)">
+</label>
+<label>{{tr('千问 Batch 上限（条/批）','Qwen batch limit (requests)')}}<select :value="d.qwen_max_batch_size??1"
   @change="d.qwen_max_batch_size=Number(($event.target as HTMLSelectElement).value)">
   <option v-for="n in [1,2,3,4]" :key="n" :value="n">{{n}}</option>
 </select></label>

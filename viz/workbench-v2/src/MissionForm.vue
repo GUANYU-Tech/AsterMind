@@ -15,8 +15,9 @@ type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:numbe
   windowed:boolean; deadline:number; latestExposure?:number|'';
   requirement:'raw'|'compress'|'vlm'; execution:'local'|'remote'; uplink_station:string;ground_station:string;
   compressOutput:'fixed'|'ratio'; compressedBytes?:number; compressionRatio:number; compressSeconds:number; textBytes:number;
-  vlmModel:'demo'|'qwen_vl'|'earthdial'; promptTokens:number; outputTokens:number}
+  vlmModel:'demo'|'qwen_vl'|'earthdial'; promptTokens:number; outputTokens:number; rgbBands:string}
 const vlmContext={demo:0,qwen_vl:128000,earthdial:131072}
+const minVisionTokens={demo:0,qwen_vl:4,earthdial:256}
 const panels:Record<Panel,[string,string]>={fleet:['星座与设备','Constellations and devices'],stations:['地面站','Ground stations'],
   faults:['故障注入','Fault injection'],requests:['拍摄请求','Imaging requests']}
 const pane=ref<Panel>('fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
@@ -46,7 +47,7 @@ function addRequest(){
     windowed:false, deadline:data.value!.duration_s,
     uplink_station:station,ground_station:station,requirement:'raw',execution:'local',lat:30.274,lon:120.155,
     compressOutput:'fixed',compressedBytes:512_000,compressionRatio:4,compressSeconds:1,textBytes:512,
-    vlmModel:'qwen_vl',promptTokens:32,outputTokens:32})
+    vlmModel:'qwen_vl',promptTokens:32,outputTokens:32,rgbBands:''})
   selected.value=requests.value.length-1
 }
 watch(siteIds,(ids,previous)=>{
@@ -57,7 +58,7 @@ watch(siteIds,(ids,previous)=>{
   }
 })
 function removeRequest(){requests.value.splice(selected.value,1);selected.value=Math.min(selected.value,requests.value.length-1)}
-function requestPayload({key,lat,lon,windowed,deadline,latestExposure,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,vlmModel,promptTokens,outputTokens,...fields}:Request){
+function requestPayload({key,lat,lon,windowed,deadline,latestExposure,requirement,execution,compressOutput,compressedBytes,compressionRatio,compressSeconds,textBytes,vlmModel,promptTokens,outputTokens,rgbBands,...fields}:Request){
   const target={name:fields.id,lat_deg:lat,lon_deg:lon}
   const timing=windowed?{latest_capture_s:latestExposure||deadline,delivery_deadline_s:deadline}:{}
   if(requirement==='raw')return {...fields,...timing,target,processing:'raw'}
@@ -65,7 +66,8 @@ function requestPayload({key,lat,lon,windowed,deadline,latestExposure,requiremen
     ? {method:requirement,duration_s:compressSeconds,
       ...(compressOutput==='fixed'?{result_bytes:compressedBytes}:{reduction_ratio:compressionRatio})}
     : {method:requirement,result_bytes:textBytes,
-      ...(vlmModel!=='demo'?{[vlmModel]:{prompt_tokens:promptTokens,output_tokens:outputTokens}}:{})}
+      ...(vlmModel!=='demo'?{[vlmModel]:{prompt_tokens:promptTokens,output_tokens:outputTokens,
+        rgb_bands:rgbBands?rgbBands.split(',').map(Number):undefined}}:{})}
   return {...fields,...timing,target,processing:execution,processing_demo}
 }
 function addFault(){faults.value.push({key:++sequence,target_type:'node',target_id:siteIds.value[0],start_s:0,end_s:definition.value.duration_s})}
@@ -119,8 +121,14 @@ async function run(body?:unknown){
             selected.value=i;fail('requests',tr('请填写文字结果大小','Enter the text result size'))
           }
           if(r.vlmModel!=='demo'&&(!Number.isSafeInteger(r.promptTokens)||!Number.isSafeInteger(r.outputTokens)
-            ||r.promptTokens<1||r.outputTokens<1||r.promptTokens+r.outputTokens+256>vlmContext[r.vlmModel])){
+            ||r.promptTokens<1||r.outputTokens<1||r.promptTokens+r.outputTokens+minVisionTokens[r.vlmModel]>vlmContext[r.vlmModel])){
             selected.value=i;fail('requests',tr('请检查 VLM 输入和输出 token 数','Check the VLM input and output token counts'))
+          }
+          if(r.vlmModel!=='demo'&&r.rgbBands){
+            const bands=r.rgbBands.split(',').map(Number)
+            if(bands.length!==3||bands.some(b=>!Number.isSafeInteger(b)||b<1||b>256)){
+              selected.value=i;fail('requests',tr('请按 R、G、B 顺序填写三个波段编号，用英文逗号分隔','Enter three band indices in R, G, B order, separated by commas'))
+            }
           }
         }
       }
@@ -197,14 +205,18 @@ onMounted(load)
 <label>{{tr('VLM 模型','VLM model')}}<select v-model="active.vlmModel">
 <option value="qwen_vl">Qwen2.5-VL-3B-Instruct · H200</option>
 <option value="earthdial">EarthDial-4B RGB · H200</option>
-<option value="demo">{{tr('按图像大小估算','Estimate by image size')}}</option>
+<option value="demo">{{tr('简化估算（按原图字节数）','Rough estimate by original image size')}}</option>
 </select></label>
 <label>{{tr('文字结果大小（Byte）','Text result size (Byte)')}}<input v-model.number="active.textBytes" type="number" required min="1" max="9007199254740991" step="1"></label>
 <template v-if="active.vlmModel!=='demo'">
-<label>{{tr('文本输入 token 数（含模板）','Input text tokens (including template)')}}<input v-model.number="active.promptTokens" type="number" required min="1" :max="vlmContext[active.vlmModel]-257" step="1"></label>
-<label>{{tr('输出 token 数','Output tokens')}}<input v-model.number="active.outputTokens" type="number" required min="1" :max="vlmContext[active.vlmModel]-257" step="1"></label>
-<p class="vlm-requirements subtle">{{tr('相机设为 3 个 RGB 波段，执行星选 H200 SXM 模板。每次处理一张图，模型输入统一为 448 × 448。','Set the camera to three RGB bands and choose H200 SXM on the processing satellite. Each request uses a 448 × 448 model input.')}}</p>
+<label>{{tr('文本输入 token 数（含模板）','Input text tokens (including template)')}}<input v-model.number="active.promptTokens" type="number" required min="1" :max="vlmContext[active.vlmModel]-minVisionTokens[active.vlmModel]-1" step="1"></label>
+<label>{{tr('输出 token 数','Output tokens')}}<input v-model.number="active.outputTokens" type="number" required min="1" :max="vlmContext[active.vlmModel]-minVisionTokens[active.vlmModel]-1" step="1"></label>
+<label>{{tr('RGB 波段编号（可选）','RGB band indices (optional)')}}
+  <input v-model.trim="active.rgbBands" type="text" placeholder="1,2,3">
+</label>
+<p class="vlm-requirements subtle">{{tr('视觉 token 数按相机原图尺寸计算。单波段按灰度图处理，三波段默认按 1、2、3 读取。其他波段数请填写 RGB 编号。执行星请选择 H200 SXM 或沐曦 C500。','Vision token counts follow the original camera image size. Single-band images are grayscale. Three-band images use bands 1, 2, and 3 by default. Other band counts require an RGB mapping. Select H200 SXM or MetaX C500 for the processing satellite.') }}</p>
 </template>
+<p v-else class="vlm-requirements subtle">{{tr('按原图像元字节数和设备有效算力估算总耗时。','Estimate total processing time from the image pixel bytes and the device effective throughput.')}}</p>
 </template>
 </div>
 <div><button class="cta" type="submit">{{tr('调度并运行','Schedule and run')}} →</button></div></div>

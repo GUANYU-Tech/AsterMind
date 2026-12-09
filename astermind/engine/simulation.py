@@ -441,7 +441,7 @@ class Simulation:
                 )
             )
 
-    def run(self):
+    def run(self, *, batch_photo_link_updates=False):
         from astermind.engine.cell_events import ARRIVAL
 
         started = time.perf_counter()
@@ -450,14 +450,14 @@ class Simulation:
         planning_s = 0.
         if self.config.observations or self.config.photo_requests:
             from astermind.engine.observation import ObservationRuntime
-            observation_runtime = ObservationRuntime(self)
+            observation_runtime = ObservationRuntime(self, batch_link_updates=batch_photo_link_updates)
             tasks = list(self.config.observations)
             if self.config.photo_requests:
                 from astermind.engine.photo_scheduler import plan_photos
                 before = time.perf_counter()
-                allocated, photo_plans = plan_photos(self)
+                allocated, photo_plans, fixed_devices = plan_photos(self)
                 planning_s = time.perf_counter() - before
-                observation_runtime.plan_batch(photo_plans, allocated)
+                observation_runtime.plan_batch(photo_plans, allocated, fixed_devices)
                 tasks.extend(allocated)
                 for req in self.config.photo_requests:
                     decision = photo_plans[req.id]

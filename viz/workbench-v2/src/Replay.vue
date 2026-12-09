@@ -3,7 +3,7 @@ import {computed,nextTick,onMounted,ref,shallowRef,watch} from 'vue'
 import {asset,type Batch,type TracksModule,type Mission,type EventRow,type Scene} from './archive'
 import {useClock} from './clock'
 import {tr,label,reasonText,stamp,nodeName} from './locale'
-import {formatThroughput} from './computeThroughput'
+import {computePresets,formatThroughput} from './computeThroughput'
 import {activityForNode,pathNodes} from './nodeActivity'
 import NodeInspector from './NodeInspector.vue'
 import OrbitView from './OrbitView.vue'
@@ -11,6 +11,9 @@ import FleetOverview from './FleetOverview.vue'
 import FaultEvents from './FaultEvents.vue'
 import RunTiming from './RunTiming.vue'
 const p=defineProps<{batch:Batch}>()
+function vlmHardwareName(id:string){
+  return computePresets.gpu.find(preset=>preset.vlmHardwareId===id)?.name ?? id
+}
 const query=new URLSearchParams(location.search)
 const {time,speed,playing,slow,seek,run,pause,inspect}=useClock(p.batch.duration_s)
 const playbackSpeeds=p.batch.duration_s>=3600?[0.25,1,4,16,60,240,1440]:[0.25,1,4,16]
@@ -43,6 +46,7 @@ const slowSegment=computed(()=>{
 })
 const uploadBytes=computed(()=>firstAttempt.value.reduce((sum,s)=>sum+s.bytes*Math.min(1,Math.max(0,(time.value-s.start_s)/(s.end_s-s.start_s))),0))
 const log=computed(()=>mission.value?.observation.events??[])
+const processingDevice=computed(()=>log.value.find(event=>event.stage==='processing')?.device)
 const original=computed(()=>mission.value?.observation.original)
 const imageSpec=computed(()=>original.value?.metadata??original.value)
 const imageBytes=computed(()=>original.value?.bytes??mission.value?.plan.command?.image_bytes??mission.value?.request.image_bytes)
@@ -129,6 +133,7 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <template v-if="mission.plan.command?.yaw_pitch_roll_deg"><dt>{{tr('拍摄姿态（偏航 / 俯仰 / 滚转）','Exposure attitude (yaw / pitch / roll)')}}</dt><dd>{{mission.plan.command.yaw_pitch_roll_deg.map(a=>a.toFixed(2)+'°').join(' / ')}}</dd></template>
 <dt>{{tr('任务需求','Task requirement')}}</dt><dd>{{label(mission.request.processing_demo?'demo_'+mission.request.processing_demo.method:mission.request.processing)}}</dd>
 <template v-if="mission.request.processing!=='raw'"><dt>{{tr('处理卫星','Processing satellite')}}</dt><dd>{{mission.plan.command?name(mission.plan.command.compute_satellite||mission.plan.command.satellite):'—'}}</dd></template>
+<template v-if="processingDevice"><dt>{{tr('处理设备','Processing device')}}</dt><dd>{{processingDevice}}</dd></template>
 <dt>{{tr('原图大小','Original image size')}}</dt><dd>{{imageBytes==null?'—':imageBytes.toLocaleString()+' Byte'}}</dd>
 <template v-if="original?.metadata"><dt>{{tr('图像格式','Image format')}}</dt><dd>{{original.metadata.format}}</dd><dt>{{tr('像元数据 / 图像头','Pixel data / header')}}</dt><dd>{{original.metadata.data_bytes.toLocaleString()}} / {{original.metadata_bytes}} Byte</dd></template>
 <template v-if="imageSpec?.width_pixels"><dt>{{tr('影像规格','Image specification')}}</dt><dd>{{imageSpec.width_pixels}} × {{imageSpec.height_pixels}} · {{imageSpec.bands}} {{tr('波段','bands')}} · {{imageSpec.bits_per_sample}} bit</dd></template>
@@ -137,6 +142,17 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <dt>{{tr('回传结果','Delivered result')}}</dt><dd>{{label('demo_result_'+mission.observation.product.result_type)}} · {{mission.observation.product.bytes.toLocaleString()}} Byte</dd>
 </template>
 <template v-if="mission.observation.product?.model_id"><dt>{{tr('模型','Model')}}</dt><dd>{{mission.observation.product.model_id}}</dd></template>
+<template v-if="mission.observation.product?.model_input">
+<dt>{{tr('模型图像输入','Model image input')}}</dt>
+<dd>{{mission.observation.product.model_input.model_image_px}} × {{mission.observation.product.model_input.model_image_px}}<template v-if="mission.observation.product.model_input.image_tiles>1"> × {{mission.observation.product.model_input.image_tiles}} {{tr('块','tiles')}}</template> · {{mission.observation.product.model_input.vision_tokens}} {{tr('视觉 token','vision tokens')}}</dd>
+<dt>{{tr('RGB 波段编号','RGB band indices')}}</dt><dd>{{mission.observation.product.model_input.rgb_bands.join(', ')}}</dd>
+</template>
+<template v-if="mission.observation.product?.hardware_id">
+<dt>{{tr('GPU 型号','GPU model')}}</dt><dd>{{vlmHardwareName(mission.observation.product.hardware_id)}}</dd>
+</template>
+<template v-if="mission.observation.product?.fast_roofline">
+<dt>{{tr('算力／显存带宽利用率','Tensor / HBM utilization')}}</dt><dd>{{stamp(mission.observation.product.fast_roofline.tensor_percent)}}% / {{stamp(mission.observation.product.fast_roofline.hbm_percent)}}%</dd>
+</template>
 <template v-if="mission.observation.product?.gpu_batch_id"><dt>{{tr('GPU 批次','GPU batch')}}</dt><dd>{{mission.observation.product.gpu_batch_id}} · {{mission.observation.product.gpu_batch_size}} {{tr('条请求','requests')}}</dd></template>
 <template v-for="(seconds,phase) in mission.observation.product?.phase_durations_s" :key="phase">
 <dt>{{label(phase)}}</dt><dd>{{stamp(seconds*1000)}} ms</dd>

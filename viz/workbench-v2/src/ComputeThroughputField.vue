@@ -18,7 +18,12 @@ function setPreset(choice:ThroughputPresetChoice) {
   const selected = presets.value.find(item => item.id === choice.id)
   if (!selected) return
   emit('update:presetChoice',choice)
-  gops.value = choice.percent === undefined ? undefined : selected.peakTflops * choice.percent * 10
+  if (selected.peakTflops === undefined) {
+    gops.value ??= 10
+    unit.value = throughputUnit(gops.value)
+  } else {
+    gops.value = choice.percent === undefined ? undefined : selected.peakTflops * choice.percent * 10
+  }
 }
 
 function chooseSource(event:Event) {
@@ -58,7 +63,7 @@ function setUnit(event:Event) {
         <option v-for="item in presets" :key="item.id" :value="item.id">{{item.name}}</option>
       </select>
     </label>
-    <div v-if="!preset" class="throughput-input">
+    <div v-if="preset?.peakTflops===undefined" class="throughput-input">
       <label :for="id">{{tr('有效算力','Effective throughput')}}</label>
       <div class="throughput-quantity">
         <input :id="id" :value="amount" type="number" required step="any"
@@ -78,6 +83,7 @@ function setUnit(event:Event) {
         <template v-if="gops !== undefined"> · {{tr('估算有效算力','Estimated effective throughput')}} {{formatThroughput(gops)}}</template>
       </small>
     </template>
+    <small v-if="preset&&preset.peakTflops===undefined" class="throughput-note">{{tr('有效算力供简化估算使用，VLM 使用该 GPU 的 Fast Mode 画像。','The entered throughput is used for rough estimates. VLM uses this GPU’s Fast Mode profile.')}}</small>
   </div>
 </template>
 

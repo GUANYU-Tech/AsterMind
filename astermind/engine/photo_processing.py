@@ -4,14 +4,20 @@
 from collections import deque
 from math import ceil
 
+from astermind.builder.config.observation import DEFAULT_VLM_IMAGE_PX, EARTHDIAL_TOKENS_PER_TILE
 from astermind.engine.compute.fast_mode import earthdial, qwen_vl
-from astermind.engine.compute.fast_mode.vision_language import HARDWARE_ID, PHASES
+from astermind.engine.compute.fast_mode.hardware import Hardware
+from astermind.engine.compute.fast_mode.vision_language import PHASES, VLM_HARDWARE_IDS
 
 from .photo_format import image_content
 
 
 class ProcessingUnavailable(ValueError):
     pass
+
+
+def _vlm_hardware(device):
+    return Hardware.from_hardware_id(device.hardware_id).with_roofline(device.hardware_id, device.fast_roofline)
 
 
 class QwenPhotoQueue:
@@ -24,12 +30,13 @@ class QwenPhotoQueue:
         self.limit = device.qwen_max_batch_size
         self.wait_s = device.qwen_batch_wait_s
         self.horizon = horizon
+        self.hardware = _vlm_hardware(device)
         self.pending = deque()
         self.wake_at = None
         self.index = 0
 
-    def add(self, workload, launch):
-        self.pending.append((self.loop.now_s, workload, launch))
+    def add(self, workload, launch, *, image_px=DEFAULT_VLM_IMAGE_PX):
+        self.pending.append((self.loop.now_s, workload, image_px, launch))
         self.schedule()
 
     def schedule(self):
@@ -51,13 +58,15 @@ class QwenPhotoQueue:
             self.schedule()
             return
         items = [self.pending.popleft() for _ in range(min(len(self.pending), self.limit))]
-        phases = dict(zip(PHASES, qwen_vl.estimate_qwen_vl_batch(tuple(item[1] for item in items)), strict=True))
+        seconds = qwen_vl.estimate_qwen_vl_batch(tuple(item[1] for item in items),
+                                                image_sizes=tuple(item[2] for item in items), hardware=self.hardware)
+        phases = dict(zip(PHASES, seconds, strict=True))
         self.index += 1
         batch = dict(gpu_batch_id=f"{self.key[0]}/{self.key[1]}/{self.index}", gpu_batch_size=len(items))
         end = now + sum(phases.values())
         if end <= self.horizon:
             self.runtime.gpu_free[self.key] = end
-        for _, _, launch in items:
+        for _, _, _, launch in items:
             launch(now, phases, batch)
         if self.pending:
             self.schedule()
@@ -67,12 +76,22 @@ def vlm_workload(task):
     return task.processing_demo.vlm_workload if task.processing_demo else None
 
 
-def photo_processor(task, platform):
+def photo_processors(task, platform):
     if task.processing == "raw" or platform is None:
-        return None
+        return ()
     if vlm_workload(task) is not None:
-        return next((d for d in platform.devices if d.kind == "gpu" and d.hardware_id == HARDWARE_ID), None)
-    return next((d for d in platform.devices if d.kind in ("cpu", "gpu")), None)
+        return tuple(d for d in platform.devices if d.kind == "gpu" and d.hardware_id in VLM_HARDWARE_IDS)
+    return tuple(d for d in platform.devices if d.kind in ("cpu", "gpu"))
+
+
+def earliest_photo_slot(task, metadata, devices, available_slot):
+    def candidate(device):
+        duration, output = processing_output(task, metadata, device)
+        start, end = available_slot(device, duration)
+        return device, output, start, end
+
+    # Stable ties keep the installation order for identical devices.
+    return min(map(candidate, devices), key=lambda slot: (slot[3], slot[2]))
 
 
 def processing_phases(start, durations):
@@ -83,25 +102,58 @@ def processing_phases(start, durations):
         yield dict(stage=name, start_s=begin, end_s=start + offset)
 
 
-def _vlm_output(demo, device):
-    if device.kind != "gpu" or device.hardware_id != HARDWARE_ID:
-        raise ProcessingUnavailable("vlm_requires_h200")
+def _vlm_input(demo, metadata):
     workload = demo.vlm_workload
+    bands = metadata.get("bands", 3)
+    rgb = workload.rgb_bands or {1: (1, 1, 1), 3: (1, 2, 3)}.get(bands)
+    if rgb is None or max(rgb) > bands:
+        raise ProcessingUnavailable("vlm_invalid_rgb_bands")
+    camera_px = metadata.get("width_pixels")
+    if camera_px is None:
+        raise ProcessingUnavailable("vlm_requires_image_size")
     if demo.qwen_vl is not None:
-        model_id = qwen_vl.MODEL_ID
-        seconds = qwen_vl.estimate_qwen_vl(workload.prompt_tokens, workload.output_tokens)
+        image_px = qwen_vl.model_image_px(camera_px)
+        tiles, tokens = 1, qwen_vl.vision_tokens(image_px)
     else:
-        model_id = earthdial.MODEL_ID
-        seconds = earthdial.estimate_earthdial(workload.prompt_tokens, workload.output_tokens)
-    return sum(seconds), dict(result_type=demo.result_type, bytes=demo.result_bytes, model_id=model_id,
-                              phase_durations_s=dict(zip(PHASES, seconds, strict=True)))
+        image_px = earthdial.TILE_PX
+        tiles = earthdial.tiles_for_camera(camera_px)
+        tokens = tiles * EARTHDIAL_TOKENS_PER_TILE
+    if not workload.fits_context(tokens):
+        raise ProcessingUnavailable("vlm_context_exceeded")
+    return dict(model_image_px=image_px, image_tiles=tiles, vision_tokens=tokens, rgb_bands=rgb)
 
 
-def estimate_processing(task, input_bytes, device):
+def _vlm_content(demo, image, hardware, phases):
+    return dict(
+        result_type=demo.result_type, bytes=demo.result_bytes,
+        model_id=qwen_vl.MODEL_ID if demo.qwen_vl is not None else earthdial.MODEL_ID,
+        phase_durations_s=phases,
+        model_input=image,
+        fast_roofline=dict(tensor_percent=hardware.tensor_efficiency * 100,
+                           hbm_percent=hardware.hbm_efficiency * 100),
+    )
+
+
+def _vlm_output(demo, device, metadata):
+    if device.kind != "gpu" or device.hardware_id not in VLM_HARDWARE_IDS:
+        raise ProcessingUnavailable("vlm_requires_supported_gpu")
+    workload = demo.vlm_workload
+    image = _vlm_input(demo, metadata)
+    hardware = _vlm_hardware(device)
+    if demo.qwen_vl is not None:
+        seconds = qwen_vl.estimate_qwen_vl(workload.prompt_tokens, workload.output_tokens,
+                                          image_px=image["model_image_px"], hardware=hardware)
+    else:
+        seconds = earthdial.estimate_earthdial(workload.prompt_tokens, workload.output_tokens,
+                                               image_tiles=image["image_tiles"], hardware=hardware)
+    return sum(seconds), _vlm_content(demo, image, hardware, dict(zip(PHASES, seconds, strict=True)))
+
+
+def estimate_processing(task, input_bytes, device, *, metadata=None):
     demo = task.processing_demo
     if demo:
         if demo.vlm_workload is not None:
-            duration, output = _vlm_output(demo, device)
+            duration, output = _vlm_output(demo, device, metadata or {})
             return duration, output["bytes"], output["result_type"]
         size = ceil(input_bytes / demo.reduction_ratio) if demo.reduction_ratio else demo.result_bytes
         duration = demo.duration_s
@@ -117,9 +169,7 @@ def estimate_processing(task, input_bytes, device):
 
 def processing_output(task, metadata, device):
     if vlm_workload(task) is not None:
-        if metadata.get("bands") != 3:
-            raise ProcessingUnavailable("vlm_requires_rgb")
-        return _vlm_output(task.processing_demo, device)
+        return _vlm_output(task.processing_demo, device, metadata)
     duration, size, kind = estimate_processing(task, metadata["data_bytes"], device)
     if kind == "image":
         # The current processing models predict payload size, not an actual file codec.
@@ -169,37 +219,59 @@ def deliver_photo(runtime, task, row, raw, source, ground, record, store):
     if not platform or (remote and platform.kind != "compute"):
         failed("no_compute_satellite")
         return
-    device = photo_processor(task, platform)
-    if not device:
-        failed("vlm_requires_h200" if vlm_workload(task) else "no_image_processor")
+    devices = photo_processors(task, platform)
+    assigned = runtime.planned_photo_device(task.id)
+    if assigned is not None:
+        devices = tuple(d for d in devices if d.id == assigned)
+    if not devices:
+        failed("vlm_requires_supported_gpu" if vlm_workload(task) else "no_image_processor")
         return
     terminal = runtime.terminal(owner, None) if remote else source
     if not terminal:
         failed("no_compute_terminal")
         return
 
+    def available_slot(device, duration):
+        key = (owner, device.id)
+        start = max(sim.loop.now_s, runtime.gpu_free.get(key, 0.))
+        queue = runtime.qwen_queues.get(key)
+        if queue is not None and queue.pending:
+            start = max(start, queue.wake_at or start)
+            if len(queue.pending) >= queue.limit:
+                start += duration
+        return start, start + duration
+
     def process():
         if remote:
             record("input_received", satellite=owner, product_id=raw["id"], bytes=raw["bytes"])
+        try:
+            device = (devices[0] if len(devices) == 1 else
+                      earliest_photo_slot(task, raw["metadata"], devices, available_slot)[0])
+        except ProcessingUnavailable as exc:
+            failed(exc)
+            return
         if task.processing_demo and task.processing_demo.qwen_vl and device.qwen_max_batch_size > 1:
-            if raw["metadata"].get("bands") != 3:
-                failed("vlm_requires_rgb")
+            try:
+                image = _vlm_input(task.processing_demo, raw["metadata"])
+            except ProcessingUnavailable as exc:
+                failed(exc)
                 return
             key = (owner, device.id)
             if key not in runtime.qwen_queues:
                 runtime.qwen_queues[key] = QwenPhotoQueue(runtime, key, device, horizon)
-            workload = task.processing_demo.qwen_vl
+            queue = runtime.qwen_queues[key]
             record("processor_wait", satellite=owner, device=device.id)
-            runtime.qwen_queues[key].add(workload, start_qwen_batch)
+            queue.add(task.processing_demo.qwen_vl,
+                      lambda start, phases, batch: start_qwen_batch(device, start, phases, batch, image, queue.hardware),
+                      image_px=image["model_image_px"])
         else:
-            runtime.release(task, "processing", start_processing)
+            runtime.release(task, "processing", lambda: start_processing(device))
 
-    def start_qwen_batch(start, phases, batch):
-        content = dict(result_type="text", bytes=task.processing_demo.result_bytes, model_id=qwen_vl.MODEL_ID,
-                       phase_durations_s=phases, **batch)
-        run_processing(start, sum(phases.values()), content, batch)
+    def start_qwen_batch(device, start, phases, batch, image, hardware):
+        content = _vlm_content(task.processing_demo, image, hardware, phases)
+        run_processing(device, start, sum(phases.values()), {**content, **batch}, batch)
 
-    def start_processing():
+    def start_processing(device):
         now = sim.loop.now_s
         key = (owner, device.id)
         start = max(now, runtime.gpu_free.get(key, 0.))
@@ -213,9 +285,9 @@ def deliver_photo(runtime, task, row, raw, source, ground, record, store):
             failed("processing_exceeds_horizon")
             return
         runtime.gpu_free[key] = end
-        run_processing(start, duration, content, {})
+        run_processing(device, start, duration, content, {})
 
-    def run_processing(start, duration, content, batch):
+    def run_processing(device, start, duration, content, batch):
         end = start + duration
         if end > horizon:
             failed("processing_exceeds_horizon")
@@ -238,6 +310,8 @@ def deliver_photo(runtime, task, row, raw, source, ground, record, store):
                     product["effective_gops"] = device.effective_gops
             if task.processing_profile:
                 product["model_id"] = task.processing_profile.model_id
+            if "fast_roofline" in content:
+                product["hardware_id"] = device.hardware_id
             record("processed", product_id=product["id"], bytes=product["bytes"], **details)
             downlink(product, terminal)
         sim.loop.schedule(start, 2, task.id+"/processing", lambda: record("processing", bytes=raw["bytes"], **details), owner_id=task.id)

@@ -1,6 +1,6 @@
 """Run local or worldwide photo batches and archive their events and orbit replay."""
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, nullcontext
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import Field, FiniteFloat, model_validator
+from pydantic import Field, FiniteFloat, ValidationInfo, model_validator
 from scipy.spatial.transform import Rotation
 
 from astermind.builder.config.observation import PhotoRequest
@@ -62,16 +62,17 @@ class RegionalPhotoRequest(PhotoRequest):
 class Batch(Contract):
     scenario: Literal["local", "global-photo-v1", "custom"] = "local"
     definition: MissionScene | None = None
-    requests: Annotated[tuple[RegionalPhotoRequest, ...], Field(min_length=1, max_length=1000)]
+    requests: Annotated[tuple[RegionalPhotoRequest, ...], Field(min_length=1, max_length=10000)]
     faults: tuple[Outage, ...] = ()
     replay_step_s: Annotated[int, Field(strict=True, gt=0)] | None = None
 
     @model_validator(mode="after")
-    def check_definition(self):
+    def check_definition(self, info: ValidationInfo):
         if (self.scenario == "custom") != (self.definition is not None):
             raise ValueError("自定义场景需要提供与本次运行对应的星座、设备和地面站配置")
-        if sum(req.capture_count for req in self.requests) > 1000:
-            raise ValueError("每次仿真最多安排 1000 张照片")
+        limit = (info.context or {}).get("max_exposures", 1000)
+        if sum(req.capture_count for req in self.requests) > limit:
+            raise ValueError(f"每次仿真最多安排 {limit} 张照片")
         if len({req.id for req in self.requests}) != len(self.requests):
             raise ValueError("批次内的请求编号必须唯一")
         return self
@@ -133,17 +134,37 @@ def manifest_edges(manifest):
     return candidate_links(NetworkSpec.from_value(manifest["network"]))
 
 
-def run_batch(payload, *, preset_pointing_loss=True, include_replay=True):
+def replay_frame(model, identity, mode, at):
+    basis = model.orbit_basis(identity, at)
+    if mode in ("sequence", "nadir"):
+        pos = model.orbits[identity](at)
+        attitude = model.relative[identity]
+        if mode == "sequence":
+            attitude = attitude(min(at, attitude.times[-1]))
+        body = basis @ attitude.as_matrix()
+    else:
+        pos, body = model.pose(identity, at)
+    relative = Rotation.from_matrix(basis.T @ body)
+    return dict(time_s=at, position=pos.tolist(), body=body.tolist(), body_to_orbit_xyzw=relative.as_quat().tolist())
+
+
+def run_batch(payload, *, preset_pointing_loss=True, include_replay=True, max_exposures=1000,
+              prepared_physical=None, batch_photo_link_updates=False):
     """Run the full mission timeline, optionally collecting visual replay frames."""
     start = perf_counter()
     from viz import global_photo
-    batch = Batch.model_validate(payload)
+    batch = Batch.model_validate(payload, context={"max_exposures": max_exposures})
     exposures = tuple(item for req in batch.requests for item in req.exposures())
     requests = tuple(req for req, _ in exposures)
     if len({req.id for req in requests}) != len(requests):
         raise ValueError("展开后的拍摄编号必须唯一")
     global_scene = batch.scenario == global_photo.GLOBAL
-    manifest = batch.definition.manifest() if batch.definition else global_photo.scenario() if global_scene else scenario()
+    if prepared_physical is not None:
+        manifest, dataset = prepared_physical
+    elif batch.definition is not None:
+        manifest = batch.definition.manifest()
+    else:
+        manifest = global_photo.scenario() if global_scene else scenario()
     if batch.definition is None:
         manifest["network"]["dynamic_islsim_pointing_loss"] = preset_pointing_loss
     duration = manifest["time"]["duration_s"]
@@ -164,16 +185,20 @@ def run_batch(payload, *, preset_pointing_loss=True, include_replay=True):
         raise ValueError("连续拍摄的时段超过场景终点")
     scratch = RUNTIME / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=scratch) as folder:
-        dataset = Path(folder) / "physical"
+    context = TemporaryDirectory(dir=scratch) if prepared_physical is None else nullcontext()
+    with context as folder:
         physical_start = perf_counter()
-        physical_timing = run_network_experiment(manifest, dataset, _workers=1, export_mode="core")["timing_s"]
+        if prepared_physical is None:
+            dataset = Path(folder) / "physical"
+            physical_timing = run_network_experiment(manifest, dataset, _workers=1, export_mode="core")["timing_s"]
+        else:
+            physical_timing = {}
         scene_start = perf_counter()
         config = build_scene(dataset, photo_requests=requests, runtime_network={"faults": faults} if faults else {})
         init_start = perf_counter()
         with Simulation(config) as sim:
             before = perf_counter()
-            result = sim.run()
+            result = sim.run(batch_photo_link_updates=batch_photo_link_updates) if batch_photo_link_updates else sim.run()
             replay_start = perf_counter()
             planning_s = result["photo_planning_wall_s"]
             simulation_s = replay_start - before - planning_s
@@ -183,15 +208,10 @@ def run_batch(payload, *, preset_pointing_loss=True, include_replay=True):
             if include_replay:
                 model = sim.physical.pointing
                 for identity, platform in model.platforms.items():
-                    frames = []
                     times = set(range(0, duration + 1, replay_step))
                     times.add(duration)
                     times.update(s.time_s for s in platform.attitude.samples if 0 <= s.time_s <= duration)
-                    for at in sorted(times):
-                        pos, body = model.pose(identity, at)
-                        relative = Rotation.from_matrix(model.orbit_basis(identity, at).T @ body)
-                        frames.append(dict(time_s=at, position=pos.tolist(), body=body.tolist(),
-                                           body_to_orbit_xyzw=relative.as_quat().tolist()))
+                    frames = [replay_frame(model, identity, platform.attitude.mode, at) for at in sorted(times)]
                     scene[identity] = dict(platform=platform.model_dump(mode="json"), frames=frames)
                 replay_end = perf_counter()
     missions = [dict(request=req.model_dump(), plan=result["photo_plans"][req.id],
@@ -207,6 +227,7 @@ def run_batch(payload, *, preset_pointing_loss=True, include_replay=True):
                    counts=dict(Counter(m["observation"]["status"] for m in missions)), audit=result["photo_audit"],
                    planning_wall_s=planning_s, simulation_wall_s=simulation_s)
     measured = result["measurement"]
+    communication = result["communication_runtime_stats"]
     events = measured["photo_events_wall_s"]
     projection = measured["photo_projection_wall_s"]
     audit = measured["photo_audit_wall_s"]
@@ -217,12 +238,18 @@ def run_batch(payload, *, preset_pointing_loss=True, include_replay=True):
         other_events=events-projection, audit=audit, run_setup_reporting=simulation_s-events-audit,
         replay_frames=replay_end-replay_start, cleanup_summary=end-replay_end),
         physical_timing_s=physical_timing, pointing_rebuilds=measured["photo_projection_count"],
-        pointing_updates=measured["photo_projection_updates"])
+        pointing_updates=measured["photo_projection_updates"],
+        communication_frames={
+            "count": communication.get("network_frame_builds", 0),
+            "wall_s": communication.get("network_frame_wall_s", 0.),
+        })
     return summary, scene
 
 
-def save(payload, *, preset_pointing_loss=True, demo_revision=None):
-    summary, scene = run_batch(payload, preset_pointing_loss=preset_pointing_loss)
+def save(payload, *, preset_pointing_loss=True, demo_revision=None, max_exposures=1000,
+         prepared_physical=None, batch_photo_link_updates=False):
+    summary, scene = run_batch(payload, preset_pointing_loss=preset_pointing_loss, max_exposures=max_exposures,
+                               prepared_physical=prepared_physical, batch_photo_link_updates=batch_photo_link_updates)
     started = perf_counter()
     if demo_revision is not None:
         summary["demo_revision"] = demo_revision

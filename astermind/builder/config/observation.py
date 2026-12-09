@@ -44,7 +44,9 @@ class ObservationTask(Contract):
 ImageBytes = Annotated[int, Field(strict=True, gt=0, le=2**53-1)]
 # Rough 3B-model estimate: 2 x 3B x 320 tokens / (1536 x 1536 Byte).
 VLM_DEMO_FLOPS_PER_BYTE = 800_000
-SINGLE_IMAGE_VISION_TOKENS = 256
+DEFAULT_VLM_IMAGE_PX = 448
+EARTHDIAL_TOKENS_PER_TILE = 256
+ImageBand = Annotated[int, Field(strict=True, ge=1, le=256)]
 
 
 class PhotoProcessingProfile(Contract):
@@ -60,20 +62,27 @@ class SingleImageVLMWorkload(Contract):
     context_limit: ClassVar[int]
     prompt_tokens: Annotated[int, Field(strict=True, ge=1)] = 32
     output_tokens: Annotated[int, Field(strict=True, ge=1)] = 32
+    rgb_bands: tuple[ImageBand, ImageBand, ImageBand] | None = None
+    min_vision_tokens: ClassVar[int]
+
+    def fits_context(self, vision_tokens):
+        return vision_tokens + self.prompt_tokens + self.output_tokens <= self.context_limit
 
     @model_validator(mode="after")
     def check_context(self):
-        if SINGLE_IMAGE_VISION_TOKENS + self.prompt_tokens + self.output_tokens > self.context_limit:
+        if not self.fits_context(self.min_vision_tokens):
             raise ValueError("VLM image, prompt and output exceed the model context length")
         return self
 
 
 class QwenVLWorkload(SingleImageVLMWorkload):
     context_limit = 128_000
+    min_vision_tokens = 4
 
 
 class EarthDialWorkload(SingleImageVLMWorkload):
     context_limit = 131_072
+    min_vision_tokens = EARTHDIAL_TOKENS_PER_TILE
 
 
 class PhotoProcessingDemo(Contract):

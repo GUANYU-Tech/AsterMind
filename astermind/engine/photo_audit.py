@@ -46,6 +46,9 @@ def audit_photos(plans, observations):
         if "processed" in times and "processing" in times:
             e = next(e for e in events if e["stage"] == "processing")
             device = (e["satellite"], e["device"])
+            booked = plan.get("stages", {}).get("processing")
+            if booked and device != (booked["satellite"], booked["device"]):
+                issue("processing_device_differs_from_plan")
             interval = (times["processing"], times["processed"])
             batch = e.get("gpu_batch_id")
             if batch is None or (device, batch) not in gpu_batches:

@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, FiniteFloat, TypeAdapter, model_validator
 
 from astermind.common.contracts import Contract, Identifier
+from .deployment import FastRoofline
 
 Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 Angle = Annotated[FiniteFloat, Field(ge=0, le=180)]
@@ -64,6 +65,7 @@ class GPU(ComputeDevice):
     kind: Literal["gpu"] = "gpu"
     # The same hardware profile supplies compute throughput and memory to the Cell.
     hardware_id: Identifier | None = None
+    fast_roofline: FastRoofline | None = None
     qwen_max_batch_size: Annotated[int, Field(strict=True, ge=1, le=4)] = 1
     qwen_batch_wait_s: Annotated[FiniteFloat, Field(ge=0)] = 0.05
 
