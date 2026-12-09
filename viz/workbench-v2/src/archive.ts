@@ -1,12 +1,14 @@
 export interface EventRow {
   stage: string; time_s: number; path?: string[]; bytes?: number; device?: string; station?: string; reason?: string
-  satellite?:string; destination?:string; operation?:string
+  satellite?:string; destination?:string; operation?:string; duration_s?:number
   storage?:{device_id:string;free_bytes?:number;used_blocks:number;total_blocks:number;free_blocks:number}
 }
+export interface VLMImageInput {model_image_px:number;image_tiles:number;vision_tokens:number;rgb_bands:number[]}
 export interface Mission {
   request: {id: string; submitted_s:number; capture_s:number; latest_capture_s?:number|null; delivery_deadline_s?:number|null; processing:string; processing_demo?:{method:'compress'|'vlm'|'detect';duration_s?:number|null}; image_bytes?:number|null; ground_station:string; uplink_station?:string; target?:{name:string;lat_deg:number;lon_deg:number}}
+  capture_series?:{id:string;index:number;count:number}
   plan: {status:string; reason?:string; blocking_tasks?:string[]; command?:{satellite:string;camera:string;capture_s?:number;compute_satellite?:string;yaw_pitch_roll_deg?:number[];image_bytes?:number}}
-  observation: {status:string;events:EventRow[];original?:{bytes:number;metadata_bytes?:number;metadata?:{format:string;data_bytes:number;width_pixels:number;height_pixels:number;bands:number;bits_per_sample:number};width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
+  observation: {status:string;events:EventRow[];original?:{bytes:number;metadata_bytes?:number;metadata?:{format:string;data_bytes:number;width_pixels:number;height_pixels:number;bands:number;bits_per_sample:number};width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;hardware_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number;phase_durations_s?:Record<string,number>;gpu_batch_id?:string;gpu_batch_size?:number;model_input?:VLMImageInput;fast_roofline?:{tensor_percent:number;hbm_percent:number}};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
 }
 export interface Batch {
   id:string;epoch:string;duration_s:number;scenario:string;missions:Mission[];stations:unknown[];counts:Record<string,number>;planning_wall_s:number

@@ -1,6 +1,6 @@
 """Timed frame and pushbroom optical observations, independent of LLM placement."""
 
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 from pydantic import Field, FiniteFloat, model_validator
 from astermind.common.contracts import Contract, Identifier
 
@@ -44,6 +44,9 @@ class ObservationTask(Contract):
 ImageBytes = Annotated[int, Field(strict=True, gt=0, le=2**53-1)]
 # Rough 3B-model estimate: 2 x 3B x 320 tokens / (1536 x 1536 Byte).
 VLM_DEMO_FLOPS_PER_BYTE = 800_000
+DEFAULT_VLM_IMAGE_PX = 448
+EARTHDIAL_TOKENS_PER_TILE = 256
+ImageBand = Annotated[int, Field(strict=True, ge=1, le=256)]
 
 
 class PhotoProcessingProfile(Contract):
@@ -53,16 +56,57 @@ class PhotoProcessingProfile(Contract):
     result_bytes: ImageBytes
 
 
+class SingleImageVLMWorkload(Contract):
+    """One RGB image and one sequence. Prompt length includes the chat template."""
+
+    context_limit: ClassVar[int]
+    prompt_tokens: Annotated[int, Field(strict=True, ge=1)] = 32
+    output_tokens: Annotated[int, Field(strict=True, ge=1)] = 32
+    rgb_bands: tuple[ImageBand, ImageBand, ImageBand] | None = None
+    min_vision_tokens: ClassVar[int]
+
+    def fits_context(self, vision_tokens):
+        return vision_tokens + self.prompt_tokens + self.output_tokens <= self.context_limit
+
+    @model_validator(mode="after")
+    def check_context(self):
+        if not self.fits_context(self.min_vision_tokens):
+            raise ValueError("VLM image, prompt and output exceed the model context length")
+        return self
+
+
+class QwenVLWorkload(SingleImageVLMWorkload):
+    context_limit = 128_000
+    min_vision_tokens = 4
+
+
+class EarthDialWorkload(SingleImageVLMWorkload):
+    context_limit = 131_072
+    min_vision_tokens = EARTHDIAL_TOKENS_PER_TILE
+
+
 class PhotoProcessingDemo(Contract):
     method: Literal["compress", "vlm", "detect"]
     operations_per_byte: Annotated[FiniteFloat, Field(ge=1e-6, le=1e9)] | None = None
     duration_s: Annotated[FiniteFloat, Field(gt=0)] | None = None
     reduction_ratio: Annotated[FiniteFloat, Field(ge=1)] | None = None
     result_bytes: ImageBytes | None = None
+    qwen_vl: QwenVLWorkload | None = None
+    earthdial: EarthDialWorkload | None = None
+
+    @property
+    def vlm_workload(self):
+        return self.qwen_vl or self.earthdial
 
     @model_validator(mode="after")
     def check_result_definition(self):
-        if self.method == "compress":
+        if self.qwen_vl is not None and self.earthdial is not None:
+            raise ValueError("choose one VLM workload")
+        if self.vlm_workload is not None:
+            if (self.method != "vlm" or self.result_bytes is None or self.operations_per_byte is not None
+                    or self.duration_s is not None or self.reduction_ratio is not None):
+                raise ValueError("model-based VLM estimation requires output bytes and token counts")
+        elif self.method == "compress":
             if self.duration_s is not None:
                 if (self.result_bytes is None) == (self.reduction_ratio is None) or self.operations_per_byte is not None:
                     raise ValueError("fixed-time compression requires either a result size or a reduction ratio")

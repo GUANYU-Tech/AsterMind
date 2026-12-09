@@ -28,8 +28,13 @@ class Hardware:
 
     @classmethod
     def from_hardware_spec(cls, spec, *, compute_dtype="bf16", widen_fp8_to_bf16=False):
-        profile = _PROFILES[spec.hardware_id]
-        default_hbm = .96 if spec.hardware_id == "nvidia_h200" else 1.
+        return cls.from_hardware_id(spec.hardware_id, compute_dtype=compute_dtype,
+                                    widen_fp8_to_bf16=widen_fp8_to_bf16)
+
+    @classmethod
+    def from_hardware_id(cls, hardware_id, *, compute_dtype="bf16", widen_fp8_to_bf16=False):
+        profile = _PROFILES[hardware_id]
+        default_hbm = .96 if hardware_id == "nvidia_h200" else 1.
         return cls(bf16_flops=profile["bf16_flops"], fp8_flops=profile["fp8_flops"],
                    fp16_flops=profile["fp16_flops"] if compute_dtype == "fp16" else None,
                    hbm_bytes=profile["hbm_bytes_per_s"], widen_fp8_to_bf16=widen_fp8_to_bf16,

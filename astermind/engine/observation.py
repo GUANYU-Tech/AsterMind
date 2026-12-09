@@ -114,7 +114,7 @@ def acquisition(model, task, camera, start, stop, previous_head=None):
 
 
 class ObservationRuntime:
-    def __init__(self, sim):
+    def __init__(self, sim, *, batch_link_updates=False):
         self.sim = sim
         self.results = {}
         self.camera_free = {}
@@ -122,10 +122,16 @@ class ObservationRuntime:
         self.camera_head = {}
         self.body_commands = {}
         self.gpu_free = {}
+        self.qwen_queues = {}
         self.photo_plans = {}
+        self.fixed_photo_devices = {}
         self.commands = []
         self.first_motion = None
         self.pending_projection = set()
+        self.requested_link_batching = batch_link_updates
+        self.batch_link_updates = False
+        self.link_update_pending = False
+        self.attitude_before_sample = {}
         self.projection_wall_s = 0.
         self.projection_count = 0
         self.projection_updates = []
@@ -135,11 +141,23 @@ class ObservationRuntime:
         self.probe_count = 0
         self.probe_wall_s = 0.
 
-    def plan_batch(self, plans, allocated):
+    def plan_batch(self, plans, allocated, fixed_devices=None):
         self.photo_plans = plans
+        self.fixed_photo_devices = fixed_devices or {}
         # Before the first maneuver, simultaneous small command uploads see exactly
         # the same physical poses. Publish their combined future topology once.
         config = self.sim.config
+        if self.requested_link_batching:
+            physical = self.sim.physical
+            self.batch_link_updates = (
+                physical.pointing.sample_hold
+                and not physical.pointing.shared_drives
+                and not physical.spec.dynamic_islsim_pointing_loss
+                and not physical.spec.faults
+                and not (config.observations or config.requests or config.migrations)
+            )
+        if self.batch_link_updates:
+            return
         if len(allocated) < 2 or config.observations or config.requests or config.migrations:
             return
         booked = [plans[t.id] for t in allocated]
@@ -156,6 +174,19 @@ class ObservationRuntime:
             self.project_pointing()
 
     def install_pointing(self, node, sequence, now):
+        if self.batch_link_updates:
+            started = perf_counter()
+            model = self.sim.physical.pointing
+            if node not in self.attitude_before_sample:
+                self.attitude_before_sample[node] = (
+                    model.platforms[node], model.relative[node], model.command_times.get(node)
+                )
+            model.set_sequence(node, sequence)
+            self.probe_wall_s += perf_counter() - started
+            return
+        self.install_pointing_projection(node, sequence, now)
+
+    def install_pointing_projection(self, node, sequence, now):
         from .state.pointing_update import install_sequence
         started = perf_counter()
         gates, budgets, count = install_sequence(self.sim.physical, node, sequence, now)
@@ -186,6 +217,9 @@ class ObservationRuntime:
         self.probe_wall_s = 0.
 
     def pointing_changed(self, identity, plans):
+        if self.batch_link_updates:
+            self.publish_sampled_link_updates()
+            return
         if self.first_motion is None:
             self.project_pointing()
             return
@@ -193,6 +227,56 @@ class ObservationRuntime:
         first = min(p["slew_start_s"] for p in plans.values())
         if not self.pending_projection or first < self.first_motion:
             self.flush_projection()
+
+    def publish_sampled_link_updates(self):
+        from bisect import bisect_right
+        from .clock import Time
+
+        if self.link_update_pending:
+            return
+        # Photo commands immediately update the attitude used for exposures.
+        # With held link eligibility, combine the network publication just
+        # before the next sample, while the current link sample still holds.
+        now = self.sim.loop.now_s
+        samples = self.sim.physical.pointing.sample_times
+        index = bisect_right(samples, float(now))
+        if index == len(samples):
+            self.flush_sampled_link_updates()
+            return
+        barrier = Time.from_ticks(Time(float(samples[index])).ticks - 1)
+        if barrier <= now:
+            self.flush_sampled_link_updates()
+            return
+
+        self.link_update_pending = True
+        self.sim.loop.schedule(barrier, 0, "photo/link_updates", self.flush_sampled_link_updates)
+
+    def flush_sampled_link_updates(self):
+        self.link_update_pending = False
+        snapshots = self.attitude_before_sample
+        self.attitude_before_sample = {}
+        if snapshots:
+            model = self.sim.physical.pointing
+            final = {node: model.platforms[node].attitude for node in snapshots}
+            # Compare the last published attitude with the final attitude
+            # of the entire interval. No event observes these intermediate
+            # comparisons, and versions always advance to isolate caches.
+            for node, (platform, rotation, times) in snapshots.items():
+                model.platforms[node] = platform
+                model.relative[node] = rotation
+                if times is None:
+                    model.command_times.pop(node, None)
+                else:
+                    model.command_times[node] = times
+                model.attitude_versions[node] = model.attitude_versions.get(node, 0) + 1
+            now = float(self.sim.loop.now_s)
+            for node, sequence in final.items():
+                self.install_pointing_projection(node, sequence, now)
+        self.project_pointing()
+
+    def planned_photo_device(self, task_id):
+        processing = self.photo_plans.get(task_id, {}).get("stages", {}).get("processing")
+        return processing["device"] if processing else self.fixed_photo_devices.get(task_id)
 
     def release(self, task, stage, callback):
         scheduled = self.photo_plans.get(task.id, {}).get("stages", {}).get(stage)

@@ -32,6 +32,7 @@ class MissionScene(Contract):
     duration_s: Annotated[int, Field(gt=0)]
     step_s: Annotated[int, Field(gt=0)]
     dynamic_islsim_pointing_loss: StrictBool = True
+    pointing_sampling: Literal["continuous", "sample_hold"] = "continuous"
     shells: Annotated[tuple[Shell, ...], Field(min_length=1, max_length=3)]
     stations: Annotated[tuple[Sgp4GroundIngress, ...], Field(min_length=1)]
 
@@ -90,6 +91,7 @@ class MissionScene(Contract):
             time=dict(epoch_utc=EPOCH, duration_s=self.duration_s, step_s=self.step_s), ground_ingresses=sites,
             network=dict(nodes=nodes, ground_roles=[],
                 dynamic_islsim_pointing_loss=self.dynamic_islsim_pointing_loss,
+                pointing_sampling=self.pointing_sampling,
                 communication_topology="grid", communication_grid_shape=grid,
                 explicit_pairs=[*product(imagers, relays), *product((site["ingress_id"] for site in sites), relays)],
                 link_profiles=dict(communication_isl=laser,
@@ -107,7 +109,7 @@ def editor_defaults():
     gpu["effective_gops"] = compute[0]["effective_gops"] = DEMO_EFFECTIVE_GOPS
     devices = dict(remote_sensing=[camera, rf, gpu, storage, forward, compute[1]], compute=compute,
                    communication=[rf, forward, compute[1]])
-    return dict(duration_s=180, step_s=2, dynamic_islsim_pointing_loss=True,
+    return dict(duration_s=180, step_s=2, dynamic_islsim_pointing_loss=True, pointing_sampling="continuous",
         stations=[dict(STATION, min_elevation_deg=30)],
         station_catalog=stations(), device_catalog={d["kind"]: d for d in [camera, rf, gpu, storage, forward,
             CPU(id="CPU").model_dump(mode="json", exclude_none=True),dict(id="SWITCH",kind="switch"),

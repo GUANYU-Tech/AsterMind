@@ -10,6 +10,37 @@ def request(identity, operation="raw", at=95, **fields):
 
 
 class GlobalPhotoTest(unittest.TestCase):
+    def test_sampled_link_projection_groups_commands_before_each_boundary(self):
+        from types import SimpleNamespace
+        from astermind.engine.clock import Time
+        from astermind.engine.observation import ObservationRuntime
+        from astermind.engine.timeline import GlobalTimeline
+
+        loop = GlobalTimeline()
+        simulator = SimpleNamespace(loop=loop, physical=SimpleNamespace(
+            pointing=SimpleNamespace(sample_times=(0., 10., 20.))))
+        runtime = ObservationRuntime(simulator, batch_link_updates=True)
+        runtime.batch_link_updates = True
+        updates = []
+        runtime.project_pointing = lambda: updates.append(loop.now_s.ticks)
+        for at in (1, 2, 8, 12):
+            loop.schedule(at, 2, "command", lambda: runtime.pointing_changed("task", {}))
+        loop.run()
+        self.assertEqual(updates, [Time(10).ticks - 1, Time(20).ticks - 1])
+
+    def test_continuous_photo_request_expands_independent_exposure_windows(self):
+        from viz.photo_batch import Batch, RegionalPhotoRequest
+
+        first = request("area", at=70, latest_capture_s=74, delivery_deadline_s=86,
+                        capture_count=3, capture_interval_s=7)
+        shots = list(RegionalPhotoRequest.model_validate(first).exposures())
+        self.assertEqual([(value.capture_s, value.latest_capture_s) for value, _ in shots],
+                         [(70, 74), (77, 81), (84, 86)])
+        self.assertEqual([(value.id, series["index"]) for value, series in shots],
+                         [("area/shot-0001", 1), ("area/shot-0002", 2), ("area/shot-0003", 3)])
+        with self.assertRaisesRegex(ValueError, "1000"):
+            Batch.model_validate(dict(requests=[dict(first, capture_count=1000), request("other")]))
+
     def test_only_pre_maneuver_uploads_share_a_projection(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -201,6 +232,206 @@ class ImageDeliveryTest(unittest.TestCase):
         elapsed, size, kind = estimate_processing(vlm, 1536**2, device)
         self.assertAlmostEqual(elapsed, 1.8874368)
         self.assertEqual((size, kind), (512, "text"))
+
+    def test_vlm_fast_phases_share_device_and_relay_path(self):
+        from itertools import product
+
+        from viz.mission_scene import MissionScene, editor_defaults
+
+        defaults = editor_defaults()
+        definition = {name: defaults[name] for name in MissionScene.model_fields}
+        by_role = {s["kind"]: s for s in definition["shells"]}
+        cards = {"local": "nvidia_h200", "remote": "metax_c500"}
+        for execution, role in (("local", "remote_sensing"), ("remote", "compute")):
+            next(d for d in by_role[role]["devices"] if d["kind"] == "gpu").update(
+                hardware_id=cards[execution], fast_roofline=dict(tensor_percent=35, hbm_percent=48))
+        camera = next(d for d in by_role["remote_sensing"]["devices"] if d["kind"] == "camera")
+        camera.update(bands=1, pixels=1024)
+        models = (("qwen_vl", "Qwen/Qwen2.5-VL-3B-Instruct"), ("earthdial", "earthdial-4b-rgb"))
+        for (model, model_id), execution in product(models, ("local", "remote")):
+            with self.subTest(model=model, execution=execution):
+                demo = dict(method="vlm", result_bytes=128, **{model: dict(prompt_tokens=32, output_tokens=32)})
+                job = request(model, execution, target=dict(name="Shanghai", lat_deg=30.274, lon_deg=120.155),
+                              processing_demo=demo)
+                del job["yaw_pitch_roll_deg"]
+                payload = dict(scenario="custom", definition=definition, requests=[job])
+                batch, scene = run_batch(payload)
+                if model == "qwen_vl" and execution == "remote":
+                    headless, headless_scene = run_batch(payload, include_replay=False)
+                    self.assertTrue(scene)
+                    self.assertEqual(headless_scene, {})
+                    self.assertEqual(headless["phase_wall_s"]["replay_frames"], 0.)
+                    self.assertEqual(headless["missions"], batch["missions"])
+                    self.assertEqual(headless["audit"], batch["audit"])
+                mission = batch["missions"][0]
+                row, plan = mission["observation"], mission["plan"]
+                self.assertEqual(row["status"], "received", mission)
+                self.assertEqual(batch["audit"], [])
+                self.assertEqual(row["product"]["model_id"], model_id)
+                self.assertEqual(row["product"]["hardware_id"], cards[execution])
+                self.assertEqual(row["product"]["bytes"], 128)
+                self.assertEqual(row["original"]["metadata"]["width_pixels"], 1024)
+                self.assertEqual(row["product"]["fast_roofline"], dict(tensor_percent=35, hbm_percent=48))
+                self.assertEqual(row["product"]["model_input"]["rgb_bands"], (1, 1, 1))
+                self.assertEqual(row["product"]["model_input"]["vision_tokens"], 1369 if model == "qwen_vl" else 1280)
+                phases = plan["stages"]["processing"]["phases"]
+                self.assertEqual([p["stage"] for p in phases], ["vision_encoding", "prefill", "decode"])
+                events = {e["stage"]:e for e in row["events"]}
+                ready = "input_received" if execution == "remote" else "image_ready"
+                self.assertLessEqual(events[ready]["time_s"], events["vision_encoding"]["time_s"])
+                self.assertEqual("offload" in plan["stages"], execution == "remote")
+                for phase in phases:
+                    event = events[phase["stage"]]
+                    self.assertAlmostEqual(event["duration_s"], phase["end_s"] - phase["start_s"])
+                    self.assertGreater(event["duration_s"], 0)
+                self.assertEqual(plan["stages"]["downlink"]["path"][-2], "COM-01-01")
+
+    def test_vlm_estimate_uses_camera_tokens_band_mapping_and_gpu_roofline(self):
+        from astermind.builder.config.deployment import FastRoofline
+        from astermind.builder.config.observation import PhotoRequest, QwenVLWorkload
+        from astermind.builder.config.platform import CPU, GPU
+        from astermind.engine.compute.fast_mode.earthdial import estimate_earthdial
+        from astermind.engine.compute.fast_mode.hardware import Hardware
+        from astermind.engine.compute.fast_mode.qwen_vl import DECODER, estimate_qwen_vl, estimate_qwen_vl_batch
+        from astermind.engine.photo_processing import ProcessingUnavailable, processing_output
+
+        for estimate in (estimate_qwen_vl, estimate_earthdial):
+            vision, prefill, decode = estimate(32, 32)
+            self.assertGreater(vision, 0)
+            self.assertEqual(estimate(32, 1), (vision, prefill, 0))
+            self.assertGreater(estimate(32, 64)[2], decode)
+            self.assertGreater(estimate(512, 32)[1], prefill)
+        hardware = Hardware()
+        expected_decode = sum(DECODER.step(hardware, 1, 288 + step) for step in range(31))
+        self.assertAlmostEqual(estimate_qwen_vl(32, 32)[2], expected_decode, places=12)
+        first, second = QwenVLWorkload(), QwenVLWorkload(prompt_tokens=48, output_tokens=64)
+        self.assertEqual(estimate_qwen_vl_batch((first,)), estimate_qwen_vl(32, 32))
+        batch = estimate_qwen_vl_batch((first, second))
+        serial = sum(estimate_qwen_vl(32, 32)) + sum(estimate_qwen_vl(48, 64))
+        self.assertLess(sum(batch), serial)
+        decode = sum(DECODER.batched_step(hardware, ((1, 288 + step), (1, 304 + step)))
+                     for step in range(31))
+        decode += sum(DECODER.step(hardware, 1, 304 + step) for step in range(31, 63))
+        self.assertAlmostEqual(batch[-1], decode, places=12)
+        crossing = Hardware.from_hardware_id("metax_c500").with_roofline(
+            "metax_c500", FastRoofline(tensor_percent=4.5, hbm_percent=100))
+        contexts = (16, 24)
+        self.assertAlmostEqual(DECODER.decode_span(crossing, contexts, 64),
+                               sum(DECODER.batched_step(crossing, ((1, 16 + i), (1, 24 + i)))
+                                   for i in range(64)), places=12)
+        task = PhotoRequest.model_validate(request("qwen-vl", "remote",
+            processing_demo=dict(method="vlm", qwen_vl={}, result_bytes=128)))
+        base_gpu = GPU(id="gpu", hardware_id="nvidia_h200")
+        small_image = dict(bands=1, width_pixels=448)
+        large_image = dict(bands=3, width_pixels=1024)
+        small_time, small = processing_output(task, small_image, base_gpu)
+        large_time, large = processing_output(task, large_image, base_gpu)
+        self.assertEqual(small["model_input"]["vision_tokens"], 256)
+        self.assertEqual(large["model_input"]["model_image_px"], 1036)
+        self.assertEqual(large["model_input"]["vision_tokens"], 1369)
+        self.assertGreater(large_time, small_time)
+        for settings in (dict(tensor_percent=7), dict(hbm_percent=48)):
+            device = GPU(id="gpu", hardware_id="nvidia_h200", fast_roofline=settings)
+            self.assertGreater(processing_output(task, large_image, device)[0], large_time)
+        with self.assertRaisesRegex(ProcessingUnavailable, "vlm_invalid_rgb_bands"):
+            processing_output(task, dict(bands=4, width_pixels=448), base_gpu)
+        mapped = PhotoRequest.model_validate(request("mapped", "remote",
+            processing_demo=dict(method="vlm", qwen_vl=dict(rgb_bands=(4, 3, 2)), result_bytes=128)))
+        self.assertEqual(processing_output(mapped, dict(bands=4, width_pixels=448), base_gpu)[1]
+                         ["model_input"]["rgb_bands"], (4, 3, 2))
+        long_prompt = PhotoRequest.model_validate(request("long-prompt", "remote",
+            processing_demo=dict(method="vlm", qwen_vl=dict(prompt_tokens=127_100), result_bytes=128)))
+        self.assertGreater(processing_output(long_prompt, small_image, base_gpu)[0], 0)
+        with self.assertRaisesRegex(ProcessingUnavailable, "vlm_context_exceeded"):
+            processing_output(long_prompt, large_image, base_gpu)
+        c500 = GPU(id="c500", hardware_id="metax_c500")
+        c500_time, c500_output = processing_output(task, large_image, c500)
+        self.assertGreater(c500_time, large_time)
+        self.assertEqual(c500_output["fast_roofline"], dict(tensor_percent=70, hbm_percent=100))
+        with self.assertRaisesRegex(ProcessingUnavailable, "vlm_requires_supported_gpu"):
+            processing_output(task, dict(bands=3, data_bytes=3072), CPU(id="cpu"))
+
+    def test_qwen_queue_batches_ready_requests_and_flushes_underfilled_batch(self):
+        from types import SimpleNamespace
+        from astermind.builder.config.observation import QwenVLWorkload
+        from astermind.builder.config.platform import GPU
+        from astermind.engine.clock import Time
+        from astermind.engine.compute.fast_mode.qwen_vl import estimate_qwen_vl_batch
+        from astermind.engine.photo_processing import QwenPhotoQueue
+        from astermind.engine.timeline import GlobalTimeline
+
+        loop = GlobalTimeline()
+        runtime = SimpleNamespace(sim=SimpleNamespace(loop=loop), gpu_free={})
+        device = GPU(id="gpu", hardware_id="metax_c500", qwen_max_batch_size=2, qwen_batch_wait_s=.1,
+                     fast_roofline=dict(tensor_percent=35, hbm_percent=48))
+        queue = QwenPhotoQueue(runtime, ("compute", device.id), device, horizon=1.)
+        observed = {}
+        exact_ready = Time.from_ticks(Time(.02).ticks + 1)
+        for identity, ready in (("a", 0.), ("b", exact_ready), ("c", .03)):
+            def deliver(identity=identity):
+                queue.add(QwenVLWorkload(), lambda start, phases, batch:
+                          observed.update({identity: (start, sum(phases.values()), batch)}),
+                          image_px=1036 if identity == "b" else 448)
+            loop.schedule(ready, 2, "ready", deliver)
+        loop.run()
+        self.assertEqual(observed["a"], observed["b"])
+        self.assertEqual(observed["a"][0], exact_ready)
+        self.assertEqual(observed["a"][2]["gpu_batch_size"], 2)
+        self.assertEqual(queue.hardware.hbm_bytes, 1.8e12)
+        workloads = (QwenVLWorkload(), QwenVLWorkload())
+        self.assertEqual(observed["a"][1], sum(estimate_qwen_vl_batch(workloads, image_sizes=(448, 1036),
+                                                                      hardware=queue.hardware)))
+        self.assertGreater(observed["a"][1], sum(estimate_qwen_vl_batch(workloads, image_sizes=(448, 1036))))
+        first_batch_end = observed["a"][0] + observed["a"][1]
+        self.assertAlmostEqual(observed["c"][0], max(.13, first_batch_end))
+        self.assertEqual(observed["c"][2]["gpu_batch_size"], 1)
+        self.assertNotEqual(observed["a"][2]["gpu_batch_id"], observed["c"][2]["gpu_batch_id"])
+
+    def test_photo_jobs_overlap_on_distinct_gpus_on_same_satellite(self):
+        from astermind.engine.photo_audit import audit_photos
+        from viz.mission_scene import MissionScene, editor_defaults
+
+        defaults = editor_defaults()
+        definition = {name: defaults[name] for name in MissionScene.model_fields}
+        by_role = {shell["kind"]: shell for shell in definition["shells"]}
+        for role in ("remote_sensing", "compute"):
+            devices = by_role[role]["devices"]
+            gpu = next(d for d in devices if d["kind"] == "gpu")
+            gpu.update(id="GPU-A", hardware_id="nvidia_h200")
+            devices.append({**gpu, "id": "GPU-B"})
+        camera = next(d for d in by_role["remote_sensing"]["devices"] if d["kind"] == "camera")
+        camera.update(pixels=1024, bands=1)
+        for execution in ("local", "remote"):
+            with self.subTest(execution=execution):
+                requests = [request(
+                    f"{execution}-{i}", execution, at=95 + i, settle_s=0, slew_rate_deg_s=30,
+                    target=dict(name="Shanghai", lat_deg=30.274, lon_deg=120.155),
+                    processing_demo=dict(method="vlm", result_bytes=128, qwen_vl=dict(output_tokens=2048)),
+                ) for i in range(3)]
+                batch, _ = run_batch(dict(scenario="custom", definition=definition, requests=requests))
+                self.assertEqual(batch["counts"], {"received": 3})
+                self.assertEqual(batch["audit"], [])
+                intervals = {}
+                owners = set()
+                for mission in batch["missions"]:
+                    plan = mission["plan"]["stages"]["processing"]
+                    events = {e["stage"]: e for e in mission["observation"]["events"]}
+                    actual = events["processing"]
+                    self.assertEqual((actual["satellite"], actual["device"]), (plan["satellite"], plan["device"]))
+                    owners.add(actual["satellite"])
+                    intervals.setdefault(actual["device"], []).append((actual["time_s"], events["processed"]["time_s"]))
+                self.assertEqual(len(owners), 1)
+                self.assertEqual(set(intervals), {"GPU-A", "GPU-B"})
+                self.assertLess(max(intervals["GPU-A"][0][0], intervals["GPU-B"][0][0]),
+                                min(intervals["GPU-A"][0][1], intervals["GPU-B"][0][1]))
+                self.assertLessEqual(intervals["GPU-A"][0][1], intervals["GPU-A"][1][0])
+                self.assertEqual(len(intervals["GPU-B"]), 1)
+
+                wrong = deepcopy(batch["missions"][0])
+                identity = wrong["request"]["id"]
+                next(e for e in wrong["observation"]["events"] if e["stage"] == "processing")["device"] = "other"
+                self.assertIn(dict(task=identity, reason="processing_device_differs_from_plan"),
+                              audit_photos({identity: wrong["plan"]}, {identity: wrong["observation"]}))
 
     def test_camera_size_is_used_for_both_delivery_paths(self):
         raw = request("camera-size", at=95, imaging_candidates=["SW-EO-01"])

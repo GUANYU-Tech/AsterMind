@@ -1,5 +1,7 @@
 """Execute one time-tagged camera command on the shared orbit and transport clock."""
 
+from bisect import bisect_left, bisect_right
+
 from scipy.spatial.transform import Rotation
 
 from astermind.builder.config.platform import Storage
@@ -46,6 +48,10 @@ def schedule_fixed_photo(runtime, task, sat, camera, source, ground):
     def latest_start():
         _, accepted = runtime.body_commands.get(sat.id, (None, {}))
         try:
+            if accepted:
+                last = next(reversed(accepted.values()))
+                if last.capture_s < task.capture_s:
+                    return pointing_plan((last, task))[task.id]["slew_start_s"]
             return pointing_plan([*accepted.values(), task])[task.id]["slew_start_s"]
         except ValueError:
             return task.capture_s - task.settle_s
@@ -86,7 +92,9 @@ def schedule_fixed_photo(runtime, task, sat, camera, source, ground):
             # Include intermediate commanded knots when checking the stable dwell.
             arrived = task.capture_s - task.settle_s
             knots = model.command_times[sat.id]
-            for t in (arrived, *(t for t in knots if arrived < t < task.capture_s), task.capture_s):
+            first = bisect_right(knots, arrived)
+            last = bisect_left(knots, task.capture_s)
+            for t in (arrived, *knots[first:last], task.capture_s):
                 _, body = model.pose(sat.id, t)
                 actual = Rotation.from_matrix(model.orbit_basis(sat.id, t).T @ body)
                 if (target.inv() * actual).magnitude() > 1e-7:
