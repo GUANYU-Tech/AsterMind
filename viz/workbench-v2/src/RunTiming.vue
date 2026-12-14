@@ -2,6 +2,7 @@
 import {tr} from './locale'
 defineProps<{phases:Record<string,number>;total:number;rebuilds:number}>()
 const names:Record<string,[string,string]>={
+  energy:['能源核算','Energy accounting'],
   inputs:['输入校验与场景准备','Inputs and manifest'],physical:['物理拓扑预计算','Physical precomputation'],
   scene:['构建仿真场景','Build scene'],initialization:['初始化仿真器','Initialize simulator'],
   planning:['任务排期','Mission planning'],pointing_topology:['姿态变化后的拓扑更新','Topology updates after attitude changes'],

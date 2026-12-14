@@ -9,7 +9,7 @@ export interface Shell {
   walker_phase:number; raan0_deg:number; u0_deg:number; devices:Device[]; overrides:Record<string,Device[]>
 }
 export interface Definition {duration_s:number;step_s:number;dynamic_islsim_pointing_loss:boolean;shells:Shell[];stations:Station[]}
-export interface EditorData extends Definition {station_catalog:Station[];device_catalog:Record<string,Device>}
+export interface EditorData extends Definition {energy_defaults:import('./energy').EnergyDefaults;station_catalog:Station[];device_catalog:Record<string,Device>}
 const families:Record<Role,[string,string,string]>={
   remote_sensing:['EO','遥感','Imaging'],compute:['CPU','计算','Compute'],communication:['COM','通信','Relay']
 }

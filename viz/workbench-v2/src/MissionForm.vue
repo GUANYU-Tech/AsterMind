@@ -9,7 +9,11 @@ import DraftOutage from './DraftOutage.vue'
 import StorageSizeField from './StorageSizeField.vue'
 import presentation from './global-presentation.json'
 
+// Same tasks and hardware as the delivery demo. Only the power supply changes.
+const energyDemo={...presentation,energy:{area_m2:1.32,capacity_wh:250}}
+
 type Panel='fleet'|'stations'|'faults'|'requests'
+const equipment = ref<InstanceType<typeof ShellEditor>>()
 type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:number;lon:number;
   capture_count:number;capture_interval_s:number;
   windowed:boolean; deadline:number; latestExposure?:number|'';
@@ -132,7 +136,10 @@ async function run(body?:unknown){
           }
         }
       }
-      body={scenario:'custom',definition:d,faults:faults.value.map(({key,...f})=>f),
+      let energy
+      try{energy=equipment.value?.energyPayload()}
+      catch(e){fail('fleet',e instanceof Error?e.message:String(e))}
+      body={scenario:'custom',definition:d,energy,faults:faults.value.map(({key,...f})=>f),
         requests:requests.value.map(requestPayload)}
     }
     busy.value=true
@@ -150,13 +157,14 @@ onMounted(load)
   <span>{{id==='fleet'?definition.shells.length:id==='stations'?data.stations.length:id==='faults'?faults.length:requests.length}}</span></button></div>
 <p class="meta">{{definition.shells.map(s=>family(s.kind)+' × '+s.planes*s.satellites_per_plane).join(' · ')}}</p>
 <button type="button" @click="run(presentation)">{{tr('运行百请求交付演示','Run 100-request delivery demo')}} →</button>
+<button type="button" @click="run(energyDemo)">{{tr('运行百请求充放电演示','Run 100-request battery demo')}} →</button>
 <button type="button" @click="run({demo:'global-photo-v1'})">{{tr('打开全球百请求示例','Open 100-request global example')}} ↗</button>
 </aside><section class="card mission-panel scenario-panel">
 <div v-show="pane==='fleet'" data-pane="fleet" class="editor-stack"><h2>{{tr('星座与设备','Constellations and devices')}}</h2>
 <div class="fields"><label>{{tr('仿真时长（秒）','Simulation duration (s)')}}<input type="number" min="1" required v-model.number="data.duration_s"></label>
 <label>{{tr('拓扑时间片（秒）','Topology step (s)')}}<input type="number" min="1" required v-model.number="data.step_s"></label></div>
 <label class="inline-check"><input type="checkbox" v-model="data.dynamic_islsim_pointing_loss">{{tr('将激光终端指向误差计入链路带宽','Apply laser terminal pointing loss to link bandwidth')}}</label>
-<ShellEditor :shells="data.shells" :catalog="data.device_catalog" :enabled="enabled"/>
+<ShellEditor ref="equipment" :energy-defaults="data.energy_defaults" :shells="data.shells" :catalog="data.device_catalog" :enabled="enabled"/>
 <div><button type="button" @click="pane='stations'">{{tr('配置地面站','Configure ground stations')}} →</button></div></div>
 <div v-show="pane==='stations'" data-pane="stations" class="editor-stack"><h2>{{tr('地面站','Ground stations')}}</h2>
 <StationEditor :stations="data.stations" :catalog="data.station_catalog"/><div><button type="button" @click="pane='faults'">{{tr('配置故障注入','Configure outages')}} →</button></div></div>
