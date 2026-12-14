@@ -12,30 +12,32 @@ watch(nodes, rows => {
   if (!rows.some(n => n.id === selected.value)) selected.value = rows[0]?.id ?? ''
 }, {immediate:true})
 const cards = computed(() => nodes.value.find(n => n.id === selected.value)?.cards ?? 0)
-type Override = {capacity_wh?:number; area_m2?:number; normal?:string}
+type Override = {capacity_wh?:number; area_m2?:number}
 const overrides = reactive<Record<string,Override>>({})
 const current = computed(() => overrides[selected.value] ?? {})
 function edit(key:keyof Override, event:Event) {
   const value = (event.target as HTMLInputElement).value
   const record = overrides[selected.value] ??= {}
   if (!value) delete record[key]
-  else if (key === 'normal') record.normal = value
   else record[key] = Number(value)
 }
 const settings = reactive({
   initial_soc:80, reserve_soc:60, solar_efficiency:22, pv_efficiency:92, load_efficiency:92.4,
-  charge_efficiency:95, discharge_efficiency:95, platform_w:105, host_per_gpu_w:78.75,
+  platform_w:105, host_per_gpu_w:78.75,
   laser_idle_w:15, laser_active_w:70, rf_idle_w:4, rf_active_w:14
 })
 const labels:Record<keyof typeof settings,[string,string]> = {
   initial_soc:['初始电量','Initial SOC'], reserve_soc:['保留电量','SOC floor'],
   solar_efficiency:['太阳翼效率','Array efficiency'], pv_efficiency:['太阳翼至母线效率','Array to bus'],
-  load_efficiency:['母线至负载效率','Bus to load'], charge_efficiency:['充电效率','Charge efficiency'],
-  discharge_efficiency:['放电效率','Discharge efficiency'], platform_w:['平台常开','Platform baseline'],
-  host_per_gpu_w:['每卡主机分摊','Host per GPU'], laser_idle_w:['单台激光待机','Laser idle'],
-  laser_active_w:['单台激光传输','Laser active'], rf_idle_w:['单台射频待机','RF idle'],
-  rf_active_w:['单台射频传输','RF active']
+  load_efficiency:['母线至负载效率','Bus to load'],
+  platform_w:['每星平台常开功耗','Platform baseline per satellite'],
+  host_per_gpu_w:['每卡主机分摊','Host per GPU'],
+  laser_idle_w:['ISL 激光待机','ISL laser idle'], laser_active_w:['ISL 激光传输','ISL laser active'],
+  rf_idle_w:['GSL 射频待机','GSL radio idle'], rf_active_w:['GSL 射频传输','GSL radio active']
 }
+const supply = ['initial_soc','reserve_soc','solar_efficiency','pv_efficiency','load_efficiency'] as const
+const baseline = ['platform_w','host_per_gpu_w'] as const
+const terminals = ['laser_idle_w','laser_active_w','rf_idle_w','rf_active_w'] as const
 function payload() {
   const satellites = Object.fromEntries(nodes.value.filter(n => overrides[n.id]).map(({id}) => [id,overrides[id]]))
   return {satellites, ...Object.fromEntries(Object.entries(settings).map(([k,v]) => [k,k.endsWith('_w')?v:v/100]))}
@@ -59,25 +61,32 @@ defineExpose({payload})
         <input type="number" min="0.000001" max="1000000000000" step="any" :value="current.capacity_wh"
           :placeholder="String(2500*Math.max(1,cards))" @input="edit('capacity_wh',$event)">
       </label>
-      <label>{{tr('太阳翼法向（星体系）','Panel normal (body)')}}
-        <select :value="current.normal ?? '-Z'" @change="edit('normal',$event)">
-          <option v-for="axis in ['-Z','+Z','+X','-X','+Y','-Y']" :key="axis">{{axis}}</option>
-          <option value="tracking">{{tr('理想跟日','Ideal tracking')}}</option>
-        </select>
-      </label>
     </div>
     <div class="section-title">
       <span class="meta">{{tr('留空按每卡 6.58 m²、2,500 Wh 估算，无 GPU 按一份计。固定翼随姿态转动。','Blank fields use 6.58 m² and 2,500 Wh per GPU, minimum one unit. Fixed panels rotate with the spacecraft.')}}</span>
       <button type="button" @click="delete overrides[selected]">{{tr('恢复默认','Reset')}}</button>
     </div>
   </div>
-  <h3>{{tr('全星座参数','Fleet settings')}}</h3>
+  <h3>{{tr('供电与储能 · 全星座','Power and storage · fleet defaults')}}</h3>
   <div class="fields orbital">
-    <label v-for="(name,key) in labels" :key="key">{{tr(...name)}} ({{key.endsWith('_w')?'W':'%'}})
+    <label v-for="key in supply" :key="key">{{tr(...labels[key])}} (%)
       <input type="number" step="any" required v-model.number="settings[key]"
-        :min="key.endsWith('efficiency')?0.000001:key==='initial_soc'?settings.reserve_soc:key==='laser_active_w'?settings.laser_idle_w:key==='rf_active_w'?settings.rf_idle_w:0"
-        :max="key.endsWith('_w')?1000000000:100">
+        :min="key.endsWith('efficiency')?0.000001:key==='initial_soc'?settings.reserve_soc:0" max="100">
     </label>
   </div>
-  <p class="meta">{{tr('设备页填写的功耗优先。GPU 和终端按活动功率处理，其他常开设备按固定功率计。','Device power entries take precedence. GPU and terminal ratings apply while active. Other always-on devices use fixed power.')}}</p>
+  <h3>{{tr('平台与主机 · 全星座','Platform and host · fleet defaults')}}</h3>
+  <div class="fields">
+    <label v-for="key in baseline" :key="key">{{tr(...labels[key])}} (W)
+      <input type="number" step="any" min="0" max="1000000000" required v-model.number="settings[key]">
+    </label>
+  </div>
+  <p class="meta">{{tr('平台常开功耗包括星务计算机、姿控与导航、热控和配电控制。GPU、主机、通信终端和已单列的设备另计。','The platform baseline covers avionics, attitude and navigation, thermal control and power management. GPUs, hosts, terminals and individually rated equipment are counted separately.')}}</p>
+  <h3>{{tr('通信功耗 · 每台终端','Communication power · per terminal')}}</h3>
+  <div class="fields">
+    <label v-for="key in terminals" :key="key">{{tr(...labels[key])}} (W)
+      <input type="number" step="any" required v-model.number="settings[key]"
+        :min="key==='laser_active_w'?settings.laser_idle_w:key==='rf_active_w'?settings.rf_idle_w:0" max="1000000000">
+    </label>
+  </div>
+  <p class="meta">{{tr('ISL 用于星间，GSL 用于星地。等待时计待机功率，传输时计活动总功率。设备页填写的瓦数优先作为该终端的传输功率。','ISL connects satellites and GSL connects a satellite to the ground. Waiting uses idle power. Transfer uses total active power, overridden by any rating set for the terminal in Devices.')}}</p>
 </template>

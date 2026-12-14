@@ -22,7 +22,7 @@ const vlmContext={demo:0,qwen_vl:128000,earthdial:131072}
 const minVisionTokens={demo:0,qwen_vl:4,earthdial:256}
 const panels:Record<Panel,[string,string]>={fleet:['星座与设备','Constellations and devices'],stations:['地面站','Ground stations'],
   energy:['星上能源','Onboard energy'],faults:['故障注入','Fault injection'],requests:['拍摄请求','Imaging requests']}
-const pane=ref<Panel>('fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
+const pane=ref<Panel>(location.hash==='#energy'?'energy':'fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
 const enabled=ref<Record<Role,boolean>>({remote_sensing:true,compute:true,communication:true})
 const faults=ref<(Outage&{key:number})[]>([]),error=ref(''),busy=ref(false),loading=ref(false),form=ref<HTMLFormElement>()
 const active=computed(()=>requests.value[selected.value])

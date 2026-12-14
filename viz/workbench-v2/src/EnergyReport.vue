@@ -69,7 +69,7 @@ function download() {
     <select v-model="selected" :aria-label="tr('能源曲线卫星','Energy report satellite')">
       <option v-for="id in ids" :value="id" :key="id">{{id}}{{report.satellites[id].unmet_wh>1e-9?' ⚠':''}}</option>
     </select>
-    <span>{{sat.gpu_count}} GPU · {{fmt(sat.area_m2)}} m² · {{sat.normal==='tracking'?tr('理想跟日','Sun tracking'):sat.normal}} · {{fmt(sat.capacity_wh)}} Wh</span>
+    <span>{{sat.gpu_count}} GPU · {{fmt(sat.area_m2)}} m² · {{fmt(sat.capacity_wh)}} Wh</span>
     <span>T + {{fmt(time)}} s</span>
     <button type="button" @click="download">{{tr('下载曲线','Export')}} CSV ↓</button>
   </div>
