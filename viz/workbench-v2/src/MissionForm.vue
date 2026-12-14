@@ -9,6 +9,9 @@ import DraftOutage from './DraftOutage.vue'
 import StorageSizeField from './StorageSizeField.vue'
 import presentation from './global-presentation.json'
 
+// Same tasks and hardware as the delivery demo. Only the power supply changes.
+const energyDemo={...presentation,energy:{area_m2:1.32,capacity_wh:250}}
+
 type Panel='fleet'|'stations'|'faults'|'requests'
 const equipment = ref<InstanceType<typeof ShellEditor>>()
 type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:number;lon:number;
@@ -154,6 +157,7 @@ onMounted(load)
   <span>{{id==='fleet'?definition.shells.length:id==='stations'?data.stations.length:id==='faults'?faults.length:requests.length}}</span></button></div>
 <p class="meta">{{definition.shells.map(s=>family(s.kind)+' × '+s.planes*s.satellites_per_plane).join(' · ')}}</p>
 <button type="button" @click="run(presentation)">{{tr('运行百请求交付演示','Run 100-request delivery demo')}} →</button>
+<button type="button" @click="run(energyDemo)">{{tr('运行百请求充放电演示','Run 100-request battery demo')}} →</button>
 <button type="button" @click="run({demo:'global-photo-v1'})">{{tr('打开全球百请求示例','Open 100-request global example')}} ↗</button>
 </aside><section class="card mission-panel scenario-panel">
 <div v-show="pane==='fleet'" data-pane="fleet" class="editor-stack"><h2>{{tr('星座与设备','Constellations and devices')}}</h2>

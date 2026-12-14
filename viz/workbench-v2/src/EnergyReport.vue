@@ -21,7 +21,7 @@ const parts:Record<string,[string,string]> = {
   matrix:['矩阵运算','Matrix'],memory:['显存访问','Memory'],laser:['星间激光','ISL'],rf:['星地射频','GSL'],
   gpu_active:['GPU 活动增量','GPU activity'],cpu_active:['CPU 活动','CPU activity'],auxiliary:['其他设备','Auxiliary']
 }
-const current = computed(() => {
+const interval = computed(() => {
   const rows = sat.value.samples
   let lo = 0, hi = rows.length-1
   while (lo+1<hi) {
@@ -29,10 +29,30 @@ const current = computed(() => {
     if (rows[mid][0] <= props.time) lo=mid
     else hi=mid
   }
-  const a=rows[lo], b=rows[hi]
+  return lo
+})
+const current = computed(() => {
+  const rows=sat.value.samples
+  const a=rows[interval.value], b=rows[interval.value+1]
   const part=Math.max(0,Math.min(1,(props.time-a[0])/(b[0]-a[0])))
   return a.map((v,i) => v + (b[i]-v)*part)
 })
+// Energy is linear between events. Preserve steps at the actual event boundaries.
+const power = computed(() => {
+  const rows=sat.value.samples
+  const steps=rows.slice(1).map((b,i)=>{
+    const a=rows[i], factor=3600/(b[0]-a[0])
+    return {solar:(b[3]-a[3])*factor, demand:(b[2]-a[2])*factor, battery:(b[1]-a[1])*factor}
+  })
+  const max=Math.max(1,Math.ceil(steps.reduce((v,s)=>Math.max(v,s.solar,s.demand),0)*1.08))
+  const line=(key:'solar'|'demand')=>steps.map((s,i)=>{
+    const y=(100*(1-s[key]/max)).toFixed(3)
+    const x=(1000*rows[i+1][0]/duration.value).toFixed(4)
+    return (i===0?'M0 ':'V')+y+'H'+x
+  }).join('')
+  return {steps,max,solar:line('solar'),demand:line('demand')}
+})
+const now = computed(()=>power.value.steps[interval.value])
 const charts = computed(() => {
   const rows=sat.value.samples
   const titles=[tr('电池剩余','Battery'),tr('累计耗电','Consumed'),tr('累计太阳能发电','Solar generation')]
@@ -90,6 +110,28 @@ function download() {
       <div class="range"><span>0 s</span><span>{{tr('结束','End')}} {{fmt(last[c.col])}} Wh</span><span>{{duration}} s</span></div>
     </div>
   </div>
+  <div class="bus">
+    <label>
+      <span>{{tr('母线功率','Bus power')}}</span>
+      <b class="demand">{{tr('负载需求','Demand')}} {{fmt(now.demand)}} W</b>
+      <b class="solar">{{tr('太阳翼供电','Solar')}} {{fmt(now.solar)}} W</b>
+      <b v-if="sat.capacity_wh" :class="{warn:now.battery < -1e-6}">
+        {{now.battery > 1e-6 ? tr('电池充电','Charging') : now.battery < -1e-6 ? tr('电池放电','Discharging') : tr('电池待机','Battery idle')}}
+        {{fmt(Math.abs(now.battery))}} W
+      </b>
+    </label>
+    <div class="graph">
+      <span>{{fmt(power.max)}}</span><span>0</span>
+      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" @click="jump" role="img"
+        :aria-label="tr('母线负载与太阳翼供电功率（W）','Demand and solar power (W)')">
+        <path d="M0 50H1000" stroke="var(--line)" stroke-dasharray="4 5"/>
+        <path class="demand" :d="power.demand" stroke="currentColor" vector-effect="non-scaling-stroke" fill="none" stroke-width="2"/>
+        <path class="solar" :d="power.solar" stroke="currentColor" vector-effect="non-scaling-stroke" fill="none" stroke-width="2"/>
+        <line :x1="1000*time/duration" :x2="1000*time/duration" y1="0" y2="100" stroke="#fff"/>
+      </svg>
+    </div>
+    <div class="range"><span>0 s</span><span>{{tr('蓝线高于黄线时，太阳翼供电不足','Demand exceeds solar when blue is above yellow')}}</span><span>{{duration}} s</span></div>
+  </div>
   <div class="foot">
     <span>{{tr('最低电量','Minimum')}} {{fmt(sat.minimum_wh)}} Wh</span>
     <span>{{tr('总需求','Total demand')}} {{fmt(last[2])}} Wh {{sat.unmet_wh>1e-9?tr('（红色虚线）','(dashed red)'):''}}</span>
@@ -110,7 +152,9 @@ summary{cursor:pointer}strong,.warn{color:var(--amber)}
 .options,.foot,.breakdown{margin-top:12px;color:var(--muted);font-size:13px}
 .options button,.options select{padding:6px 10px;font:inherit}
 .plots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:12px}
-.plot{color:var(--mint)}.plot:nth-child(2){color:#83bcff}.plot:nth-child(3){color:var(--amber)}
+.bus{margin-top:16px;color:var(--mint)}
+.bus label{justify-content:flex-start;gap:6px 22px}
+.plot{color:var(--mint)}.plot:nth-child(2),.demand{color:#83bcff}.plot:nth-child(3),.solar{color:var(--amber)}
 label{font-size:13px}.graph{display:grid;grid-template-columns:auto 1fr;gap:0 8px;margin:8px 0}
 .graph span,.range{font:11px Consolas,monospace;color:var(--muted)}
 .graph span:nth-child(2){align-self:end}
