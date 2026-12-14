@@ -4,14 +4,13 @@ import {archive,replayUrl,type Outage} from './archive'
 import {family,members,post,type Definition,type EditorData,type Role} from './sceneEditor'
 import {tr} from './locale'
 import ShellEditor from './ShellEditor.vue'
-import EnergyInputs from './EnergyInputs.vue'
 import StationEditor from './StationEditor.vue'
 import DraftOutage from './DraftOutage.vue'
 import StorageSizeField from './StorageSizeField.vue'
 import presentation from './global-presentation.json'
 
-type Panel='fleet'|'stations'|'faults'|'requests'|'energy'
-const energy = ref<InstanceType<typeof EnergyInputs>>()
+type Panel='fleet'|'stations'|'faults'|'requests'
+const equipment = ref<InstanceType<typeof ShellEditor>>()
 type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:number;lon:number;
   capture_count:number;capture_interval_s:number;
   windowed:boolean; deadline:number; latestExposure?:number|'';
@@ -21,8 +20,8 @@ type Request={key:number;id:string;capture_s:number;submitted_s:number;lat:numbe
 const vlmContext={demo:0,qwen_vl:128000,earthdial:131072}
 const minVisionTokens={demo:0,qwen_vl:4,earthdial:256}
 const panels:Record<Panel,[string,string]>={fleet:['星座与设备','Constellations and devices'],stations:['地面站','Ground stations'],
-  energy:['星上能源','Onboard energy'],faults:['故障注入','Fault injection'],requests:['拍摄请求','Imaging requests']}
-const pane=ref<Panel>(location.hash==='#energy'?'energy':'fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
+  faults:['故障注入','Fault injection'],requests:['拍摄请求','Imaging requests']}
+const pane=ref<Panel>('fleet'),data=ref<EditorData>(),requests=ref<Request[]>([]),selected=ref(0)
 const enabled=ref<Record<Role,boolean>>({remote_sensing:true,compute:true,communication:true})
 const faults=ref<(Outage&{key:number})[]>([]),error=ref(''),busy=ref(false),loading=ref(false),form=ref<HTMLFormElement>()
 const active=computed(()=>requests.value[selected.value])
@@ -134,7 +133,10 @@ async function run(body?:unknown){
           }
         }
       }
-      body={scenario:'custom',definition:d,energy:energy.value?.payload(),faults:faults.value.map(({key,...f})=>f),
+      let energy
+      try{energy=equipment.value?.energyPayload()}
+      catch(e){fail('fleet',e instanceof Error?e.message:String(e))}
+      body={scenario:'custom',definition:d,energy,faults:faults.value.map(({key,...f})=>f),
         requests:requests.value.map(requestPayload)}
     }
     busy.value=true
@@ -149,7 +151,7 @@ onMounted(load)
 <form v-if="data&&active" ref="form" novalidate @submit.prevent="run()"><fieldset class="plain" :disabled="busy">
 <div class="mission-layout"><aside class="card mission-panel mission-rail"><h2>{{tr('场景配置','Scenario setup')}}</h2>
 <div class="draft-list"><button v-for="(names,id) in panels" :key="id" type="button" :aria-pressed="pane===id" @click="pane=id">{{tr(...names)}}
-  <span>{{id==='energy'?nodes.length-siteIds.length:id==='fleet'?definition.shells.length:id==='stations'?data.stations.length:id==='faults'?faults.length:requests.length}}</span></button></div>
+  <span>{{id==='fleet'?definition.shells.length:id==='stations'?data.stations.length:id==='faults'?faults.length:requests.length}}</span></button></div>
 <p class="meta">{{definition.shells.map(s=>family(s.kind)+' × '+s.planes*s.satellites_per_plane).join(' · ')}}</p>
 <button type="button" @click="run(presentation)">{{tr('运行百请求交付演示','Run 100-request delivery demo')}} →</button>
 <button type="button" @click="run({demo:'global-photo-v1'})">{{tr('打开全球百请求示例','Open 100-request global example')}} ↗</button>
@@ -158,13 +160,10 @@ onMounted(load)
 <div class="fields"><label>{{tr('仿真时长（秒）','Simulation duration (s)')}}<input type="number" min="1" required v-model.number="data.duration_s"></label>
 <label>{{tr('拓扑时间片（秒）','Topology step (s)')}}<input type="number" min="1" required v-model.number="data.step_s"></label></div>
 <label class="inline-check"><input type="checkbox" v-model="data.dynamic_islsim_pointing_loss">{{tr('将激光终端指向误差计入链路带宽','Apply laser terminal pointing loss to link bandwidth')}}</label>
-<ShellEditor :shells="data.shells" :catalog="data.device_catalog" :enabled="enabled"/>
+<ShellEditor ref="equipment" :energy-defaults="data.energy_defaults" :shells="data.shells" :catalog="data.device_catalog" :enabled="enabled"/>
 <div><button type="button" @click="pane='stations'">{{tr('配置地面站','Configure ground stations')}} →</button></div></div>
 <div v-show="pane==='stations'" data-pane="stations" class="editor-stack"><h2>{{tr('地面站','Ground stations')}}</h2>
 <StationEditor :stations="data.stations" :catalog="data.station_catalog"/><div><button type="button" @click="pane='faults'">{{tr('配置故障注入','Configure outages')}} →</button></div></div>
-<div v-show="pane==='energy'" data-pane="energy" class="editor-stack">
-  <EnergyInputs ref="energy" :shells="definition.shells"/>
-</div>
 <div v-show="pane==='faults'" data-pane="faults" class="editor-stack"><h2>{{tr('故障注入','Fault injection')}}</h2>
 <p class="subtle" v-if="!faults.length">{{tr('当前无故障。可指定某颗卫星、地面站或单条物理链路的通信中断时段。','No outages scheduled. Set a communication outage for a satellite, ground station or physical link.')}}</p>
 <DraftOutage v-for="(f,i) in faults" :key="f.key" :fault="f" :definition="definition" :nodes="nodes" @remove="faults.splice(i,1)"/>

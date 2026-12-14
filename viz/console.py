@@ -390,7 +390,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(mission_catalog())
             if path == '/photo-batch/editor':
                 from viz.mission_scene import editor_defaults
-                return self.respond(editor_defaults())
+                from viz.photo_energy import energy_defaults
+                return self.respond({**editor_defaults(), "energy_defaults": energy_defaults()})
             if path == '/photo-batch/scenarios':
                 from viz import global_photo
                 from viz.observation_lab import DURATION, STATION

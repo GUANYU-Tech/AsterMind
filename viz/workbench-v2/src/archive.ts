@@ -11,7 +11,7 @@ export interface Mission {
   observation: {status:string;events:EventRow[];original?:{bytes:number;metadata_bytes?:number;metadata?:{format:string;data_bytes:number;width_pixels:number;height_pixels:number;bands:number;bits_per_sample:number};width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;hardware_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number;phase_durations_s?:Record<string,number>;gpu_batch_id?:string;gpu_batch_size?:number;model_input?:VLMImageInput;fast_roofline?:{tensor_percent:number;hbm_percent:number}};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
 }
 export interface SatelliteEnergy {
-  capacity_wh:number; area_m2:number; normal:string; gpu_count:number
+  capacity_wh:number; area_m2:number; normal:string; gpu_count:number; budget_w?:number
   samples:[number,number,number,number,number][] // time (s), battery, bus demand, generation, served (Wh)
   minimum_wh:number; unmet_wh:number; curtailed_wh:number; served_wh:number
   component_wh:Record<string,number>

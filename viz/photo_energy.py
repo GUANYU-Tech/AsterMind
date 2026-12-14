@@ -19,14 +19,22 @@ Fraction = Annotated[FiniteFloat, Field(ge=0, le=1)]
 Normal = Literal["+X", "-X", "+Y", "-Y", "+Z", "-Z", "tracking"]
 
 
+class TerminalPower(Contract):
+    idle_w: Power
+    active_w: Power
+
+    @model_validator(mode="after")
+    def bounds(self):
+        if self.active_w < self.idle_w:
+            raise ValueError("Active terminal power must cover idle power")
+        return self
+
+
 class SatelliteEnergy(Contract):
-    capacity_wh: Annotated[FiniteFloat, Field(gt=0, le=1e12)] | None = None
+    capacity_wh: Annotated[FiniteFloat, Field(ge=0, le=1e12)] | None = None
     area_m2: Power | None = None
-    normal: Normal | None = None
-
-
-class EnergySettings(Contract):
-    satellites: dict[str, SatelliteEnergy] = Field(default_factory=dict)
+    terminals: dict[str, TerminalPower] = Field(default_factory=dict)
+    presets: dict[str, str] = Field(default_factory=dict)
     normal: Normal = "-Z"
     solar_efficiency: Efficiency = .22
     initial_soc: Fraction = .8
@@ -44,11 +52,37 @@ class EnergySettings(Contract):
 
     @model_validator(mode="after")
     def bounds(self):
-        if self.initial_soc < self.reserve_soc:
-            raise ValueError("Initial SOC must be at least the reserve SOC")
         if self.laser_active_w < self.laser_idle_w or self.rf_active_w < self.rf_idle_w:
             raise ValueError("Active terminal power must cover idle power")
         return self
+
+
+class EnergySettings(SatelliteEnergy):
+    satellites: dict[str, SatelliteEnergy] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_soc(self):
+        for cfg in [self, *(self.resolve(node) for node in self.satellites)]:
+            if cfg.initial_soc < cfg.reserve_soc:
+                raise ValueError("Initial SOC must be at least the reserve SOC")
+        return self
+
+    def resolve(self, node):
+        override = self.satellites.get(node)
+        if override is None:
+            return self
+        # The editor sends the complete device inventory for a customized satellite.
+        return self.model_copy(update={k: getattr(override, k) for k in override.model_fields_set})
+
+
+# Sizing assumptions in watts. Presets are editor metadata, never simulator inputs.
+RATINGS = {"gpu": 350, "cpu": 200, "epyc-9654": 360, "xeon-8480": 350, "a64fx": 200,
+           "h200-sxm": 700, "rtx-5090": 575, "mtt-s80": 255, "metax-c500": 350,
+           "a100": 400, "nvidia_a800": 400, "nvidia_h200": 700, "metax_c500": 350}
+
+
+def energy_defaults():
+    return dict(ratings=RATINGS, config=SatelliteEnergy().model_dump(mode="json"))
 
 
 class WorkMeter(Hardware):
@@ -76,20 +110,18 @@ def vlm_work(items):
     return dict(zip(PHASES, totals, strict=True))
 
 
-# Idle and active board scenarios. H200 VLM uses GH200 FP16 activity prices
-# as BF16 proxies unless the user explicitly provides a whole-board rating.
-BOARDS = {"nvidia_h200": (72., 700.), "nvidia_a800": (54., 400.), "metax_c500": (54., 350.)}
+def board(device, config):
+    hardware = getattr(device, "hardware_id", None)
+    preset = config.presets.get(device.id, hardware)
+    rating = RATINGS.get(preset, RATINGS[device.kind])
+    idle = (72. if hardware == "nvidia_h200" else 54.) if device.kind == "gpu" else 0.
+    return idle, rating
 
 
-def board(device):
-    idle, active = BOARDS.get(device.hardware_id, (54., 350.)) if device.kind == "gpu" else (0., 200.)
-    if device.electrical_power_w is not None:
-        active = device.electrical_power_w
-    return min(idle, active), active
-
-
-def activity(requests, observations, platforms):
+def activity(requests, observations, platforms, settings=None):
     """Group actual executions once per GPU batch and service intervals by physical peer."""
+    settings = settings or EnergySettings()
+    compute = {node for node, p in platforms.items() if p.kind == "compute"}
     loads = defaultdict(list)
     groups = defaultdict(list)
     links = defaultdict(list)
@@ -97,7 +129,7 @@ def activity(requests, observations, platforms):
         row = observations[task.id]
         events = row["events"]
         stages = {e["stage"]: e for e in events}
-        if "processing" in stages and "processed" in stages:
+        if "processed" in stages and stages.get("processing", {}).get("satellite") in compute:
             start = stages["processing"]
             batch_id = start.get("gpu_batch_id")
             key = (start["satellite"], start["device"], ("batch", batch_id) if batch_id else ("task", task.id))
@@ -112,16 +144,16 @@ def activity(requests, observations, platforms):
                     if a == b:
                         continue
                     for node, peer in ((a, b), (b, a)):
-                        if node in platforms:
+                        if node in compute:
                             kind = "laser" if peer in platforms else "rf"
                             links[node, kind, peer].append((seg["start_s"], seg["end_s"]))
 
     for (node, device_id, _), members in groups.items():
         device = next(d for d in platforms[node].devices if d.id == device_id)
-        idle, active = board(device)
+        idle, active = board(device, settings.resolve(node))
         _, product, stages = members[0]
         if (device.kind == "gpu" and device.hardware_id == "nvidia_h200"
-                and device.electrical_power_w is None and product.get("model_input")):
+                and product.get("model_input")):
             work = vlm_work([(demo, p) for demo, p, _ in members])
             for phase, counts in work.items():
                 if phase not in stages or not stages[phase]["duration_s"]:
@@ -148,21 +180,32 @@ def activity(requests, observations, platforms):
 def device_loads(platform, config):
     base = Counter(platform=config.platform_w)
     ports = {"laser": [], "rf": []}
+    peak = config.platform_w
     for device in platform.devices:
         kind = device.kind
-        if kind == "gpu":
-            base["gpu_idle"] += board(device)[0]
-            base["host"] += config.host_per_gpu_w
+        if kind in ("gpu", "cpu"):
+            idle, rating = board(device, config)
+            peak += rating
+            if kind == "gpu":
+                base["gpu_idle"] += idle
+                base["host"] += config.host_per_gpu_w
+                peak += config.host_per_gpu_w
         elif kind in ports:
-            idle = getattr(config, kind + "_idle_w")
-            active = device.electrical_power_w
-            if active is None:
-                active = getattr(config, kind + "_active_w")
+            terminal = config.terminals.get(device.id)
+            if terminal:
+                idle, active = terminal.idle_w, terminal.active_w
+            else:
+                idle = getattr(config, kind + "_idle_w")
+                active = device.electrical_power_w
+                if active is None:
+                    active = getattr(config, kind + "_active_w")
             base[kind] += min(idle, active)
             ports[kind].append(max(0., active - idle))
-        elif kind != "cpu":
-            base["auxiliary"] += device.electrical_power_w or 0.
-    return base, ports
+            peak += active
+        elif kind in ("camera", "sar"):
+            base[kind] += device.electrical_power_w or 0.
+            peak += device.electrical_power_w or 0.
+    return base, ports, peak
 
 
 def generation(position, body, sun, normal, peak_w):
@@ -235,7 +278,7 @@ def energy_report(physical, requests, observations, config, duration, frames):
     unknown = config.satellites.keys() - model.platforms.keys()
     if unknown:
         raise ValueError(f"Unknown energy satellite IDs: {sorted(unknown)}")
-    loads = activity(requests, observations, model.platforms)
+    loads = activity(requests, observations, model.platforms, config)
     sun_times, positions = zip(*physical.sun_positions)
     sun_times = np.asarray(sun_times)
     coords = np.array(positions).T
@@ -243,12 +286,16 @@ def energy_report(physical, requests, observations, config, duration, frames):
     suns = {at: [np.interp(at, sun_times, axis) for axis in coords] for at in range(0, duration, step)}
     report = {}
     for node, platform in model.platforms.items():
-        override = config.satellites.get(node, SatelliteEnergy())
+        if platform.kind != "compute":
+            continue
+        cfg = config.resolve(node)
+        base, ports, budget = device_loads(platform, cfg)
         cards = sum(d.kind == "gpu" for d in platform.devices)
-        capacity = override.capacity_wh or 2500. * max(1, cards)
-        area = override.area_m2 if override.area_m2 is not None else 6.58 * max(1, cards)
-        normal = override.normal or config.normal
-        peak = 1361 * area * config.solar_efficiency * config.pv_efficiency
+        capacity = cfg.capacity_wh if cfg.capacity_wh is not None else 2500. * max(1, cards)
+        flux = 1361 * cfg.solar_efficiency * cfg.pv_efficiency
+        area = cfg.area_m2 if cfg.area_m2 is not None else ceil(100 * budget / (flux * cfg.load_efficiency)) / 100
+        normal = cfg.normal
+        peak = area * flux
         cached = {r["time_s"]: r for r in frames.get(node, {}).get("frames", ())}
         times = set(suns)
         times.update(s.time_s for s in platform.attitude.samples if 0 <= s.time_s < duration)
@@ -260,7 +307,6 @@ def energy_report(physical, requests, observations, config, duration, frames):
                 pos, body = model.pose(node, at)
             sun = suns.get(at) or [np.interp(at, sun_times, axis) for axis in coords]
             solar[at] = generation(pos, body, sun, normal, peak)
-        base, ports = device_loads(platform, config)
         report[node] = dict(gpu_count=cards, capacity_wh=capacity, area_m2=area, normal=normal,
-                            **integrate(capacity, config, base, ports, loads[node], solar, duration))
+                            budget_w=budget, **integrate(capacity, cfg, base, ports, loads[node], solar, duration))
     return dict(settings=config.model_dump(mode="json"), solar_step_s=step, satellites=report)

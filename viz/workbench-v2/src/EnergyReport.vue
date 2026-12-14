@@ -16,6 +16,7 @@ const duration = computed(() => last.value[0])
 const shortages = computed(() => ids.value.filter(id => props.report.satellites[id].unmet_wh > 1e-9))
 const fmt = (v:number) => v.toLocaleString(undefined, {maximumFractionDigits: v < 1 ? 5 : 3})
 const parts:Record<string,[string,string]> = {
+  camera:['光学相机','Camera'],sar:['雷达','Radar'],
   platform:['平台常开','Platform'],host:['主机','Host'],gpu_idle:['GPU 基础','GPU baseline'],
   matrix:['矩阵运算','Matrix'],memory:['显存访问','Memory'],laser:['星间激光','ISL'],rf:['星地射频','GSL'],
   gpu_active:['GPU 活动增量','GPU activity'],cpu_active:['CPU 活动','CPU activity'],auxiliary:['其他设备','Auxiliary']
@@ -62,7 +63,7 @@ function download() {
 
 <template>
 <details v-if="sat" class="card power-report" open>
-  <summary>{{tr('星上能源','Onboard energy')}} · {{selected}} · {{tr('结束电量','Final SOC')}} {{(100*last[1]/sat.capacity_wh).toFixed(2)}}%
+  <summary>{{tr('星上能源','Onboard energy')}} · {{selected}} · <span v-if="sat.capacity_wh">{{tr('结束电量','Final SOC')}} {{(100*last[1]/sat.capacity_wh).toFixed(2)}}%</span><span v-else>{{tr('未安装电池','No battery')}}</span>
     <strong v-if="shortages.length"> · {{shortages.length}} {{tr('颗卫星有供电缺口','satellites with a shortfall')}}</strong>
   </summary>
   <div class="options">
@@ -70,6 +71,7 @@ function download() {
       <option v-for="id in ids" :value="id" :key="id">{{id}}{{report.satellites[id].unmet_wh>1e-9?' ⚠':''}}</option>
     </select>
     <span>{{sat.gpu_count}} GPU · {{fmt(sat.area_m2)}} m² · {{fmt(sat.capacity_wh)}} Wh</span>
+    <span v-if="sat.budget_w!=null">{{tr('功率预算','Power budget')}} {{fmt(sat.budget_w)}} W</span>
     <span>T + {{fmt(time)}} s</span>
     <button type="button" @click="download">{{tr('下载曲线','Export')}} CSV ↓</button>
   </div>

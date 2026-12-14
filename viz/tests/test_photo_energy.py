@@ -27,19 +27,48 @@ class EnergyTest(unittest.TestCase):
 
     def test_capacity_defaults_and_overrides(self):
         def platform(count):
-            return NS(devices=[GPU(id=f"g{i}") for i in range(count)], attitude=NS(samples=[]))
+            return NS(kind="compute", devices=[GPU(id=f"g{i}") for i in range(count)], attitude=NS(samples=[]))
         model = NS(platforms={"a": platform(0), "b": platform(8), "c": platform(2)},
                    pose=lambda node, at: ([7000, 0, 0], np.eye(3)))
         physical = NS(pointing=model, sun_positions=[(0, (1.5e8, 0, 0))])
         config = EnergySettings(satellites={"c": {"capacity_wh": 6500, "area_m2": 0}}, normal="+X")
         sats = energy_report(physical, [], {}, config, 5, {})["satellites"]
         self.assertEqual([s["capacity_wh"] for s in sats.values()], [2500, 20000, 6500])
+        self.assertEqual(sats["b"]["budget_w"], 105 + 8 * (350 + 78.75))
+        self.assertEqual(sats["b"]["area_m2"], np.ceil(100 * 3535 / (1361*.22*.92*.924))/100)
         self.assertEqual(sats["c"]["samples"][-1][3], 0)
-        self.assertAlmostEqual(sats["b"]["samples"][-1][3], 1361 * .22 * .92 * 52.64 * 5 / 3600)
+        self.assertAlmostEqual(sats["b"]["samples"][-1][3], 1361 * .22 * .92 * sats["b"]["area_m2"] * 5 / 3600)
         with self.assertRaises(ValidationError):
             EnergySettings(initial_soc=.1, reserve_soc=.2)
         with self.assertRaises(ValidationError):
             EnergySettings(satellites={"b": {"capacity_wh": -3}})
+
+    def test_compute_equipment_and_per_node_settings(self):
+        def device(kind, watts=None):
+            return NS(id=kind, kind=kind, electrical_power_w=watts)
+        equipment = [device("laser"), device("rf"), device("camera", 8), device("sar", 9),
+                     device("cpu"), device("storage", 99), device("switch", 99)]
+        star = NS(kind="compute", devices=equipment, attitude=NS(samples=[]))
+        platforms = {"a": star, "b": star, "eo": NS(kind="remote_sensing"), "relay": NS(kind="communication")}
+        model = NS(platforms=platforms, pose=lambda node, at: ([7000, 0, 0], np.eye(3)))
+        physical = NS(pointing=model, sun_positions=[(0, (1.5e8, 0, 0))])
+        cfg = EnergySettings(platform_w=20, presets={"cpu": "epyc-9654"}, area_m2=0,
+                             terminals={"laser": dict(idle_w=2, active_w=40),
+                                        "rf": dict(idle_w=3, active_w=60)},
+                             satellites={"b": dict(platform_w=10, capacity_wh=0)})
+        row = dict(events=[dict(stage="downlink", attempt=1, path=["eo", "a", "site"])],
+                   downlink_segments=[dict(start_s=0, end_s=1, attempt=1)])
+        sats = energy_report(physical, [NS(id="x")], {"x": row}, cfg, 2, {})["satellites"]
+        self.assertEqual(set(sats), {"a", "b"})
+        self.assertEqual(sats["a"]["budget_w"], 20+360+40+60+8+9)
+        self.assertEqual(sats["b"]["budget_w"], sats["a"]["budget_w"]-10)
+        self.assertEqual(sats["b"]["served_wh"], 0)
+        parts = sats["a"]["component_wh"]
+        self.assertAlmostEqual(parts["laser"]*3600, 42)
+        self.assertAlmostEqual(parts["rf"]*3600, 63)
+        self.assertAlmostEqual(sum(parts.values())*3600, 42+63+2*(20+8+9))
+        with self.assertRaises(ValidationError):
+            EnergySettings(terminals={"laser": dict(idle_w=5, active_w=4)})
 
     def test_direct_supply_subsecond_burst_and_eclipse(self):
         cfg = EnergySettings(initial_soc=.5, reserve_soc=0, load_efficiency=1,
@@ -63,7 +92,7 @@ class EnergyTest(unittest.TestCase):
 
     def test_shared_qwen_batch_and_relay_flows(self):
         gpu = GPU(id="g", hardware_id="nvidia_h200")
-        platforms = {"A": NS(devices=(gpu,)), "B": NS(devices=())}
+        platforms = {"A": NS(kind="compute", devices=(gpu,)), "B": NS(kind="compute", devices=())}
         jobs, observations, items = [], {}, []
         for i in (1, 3):
             demo = NS(qwen_vl=QwenVLWorkload(prompt_tokens=16, output_tokens=i))
@@ -78,6 +107,10 @@ class EnergyTest(unittest.TestCase):
             observations[str(i)] = dict(product=product, events=events,
                                          downlink_segments=[dict(start_s=3, end_s=4, attempt=1)])
         loads = activity(jobs, observations, platforms)
+        platforms["B"].kind = "communication"
+        filtered = activity(jobs, observations, platforms)
+        self.assertNotIn("B", filtered)
+        self.assertEqual(filtered["A"], loads["A"])
         totals = vlm_work(items)
         self.assertAlmostEqual(sum(w for _, _, k, w in loads["A"] if k == "matrix"),
                                sum(counts[0] for counts in totals.values()) * .52e-12)
@@ -88,21 +121,24 @@ class EnergyTest(unittest.TestCase):
         defaults = editor_defaults()
         definition = {field: defaults[field] for field in MissionScene.model_fields}
         imager = next(s for s in definition["shells"] if s["kind"] == "remote_sensing")
-        next(d for d in imager["devices"] if d["kind"] == "gpu")["hardware_id"] = "nvidia_h200"
-        job = request("earthdial", "local", target=dict(name="Shanghai", lat_deg=30.274, lon_deg=120.155),
+        next(d for d in imager["devices"] if d["kind"] == "camera").update(bands=1, pixels=1024)
+        compute = next(s for s in definition["shells"] if s["kind"] == "compute")
+        next(d for d in compute["devices"] if d["kind"] == "gpu")["hardware_id"] = "nvidia_h200"
+        job = request("earthdial", "remote", target=dict(name="Shanghai", lat_deg=30.274, lon_deg=120.155),
                       processing_demo=dict(method="vlm", result_bytes=128,
                                            earthdial=dict(prompt_tokens=32, output_tokens=32)))
         del job["yaw_pitch_roll_deg"]
         payload = dict(scenario="custom", definition=definition, requests=[job])
         reference, frames = run_batch(dict(payload, energy=None))
-        result, replay = run_batch(dict(payload, energy={"satellites": {"EO-01-01": {"capacity_wh": 1}}}))
+        result, replay = run_batch(dict(payload, energy={"capacity_wh": 1, "presets": {"GPU-C": "h200-sxm"}}))
         self.assertNotIn("energy", reference)
         self.assertEqual(result["counts"], {"received": 1})
         self.assertEqual(frames, replay)
         for key in ("missions", "counts", "audit", "fault_events"):
             self.assertEqual(result[key], reference[key])
         energy = json.loads(json.dumps(result["energy"], allow_nan=False))
-        sat = energy["satellites"]["EO-01-01"]
+        self.assertTrue(all(k.startswith("CPU-") for k in energy["satellites"]))
+        sat = next(v for v in energy["satellites"].values() if "matrix" in v["component_wh"])
         self.assertGreater(sat["component_wh"]["matrix"], 0)
         self.assertGreater(sat["component_wh"]["memory"], 0)
         self.assertEqual(sat["samples"][0], [0, .8, 0, 0, 0])

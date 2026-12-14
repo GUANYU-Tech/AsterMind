@@ -1,17 +1,39 @@
 <script setup lang="ts">
 import {computed,reactive,ref,watch} from 'vue'
 import {tr} from './locale'
+import {energyEditor,type EnergyDefaults} from './energy'
+import EnergyInputs from './EnergyInputs.vue'
 import StorageSizeField from './StorageSizeField.vue'
 import ComputeThroughputField from './ComputeThroughputField.vue'
 import {computePresets,type ThroughputPresetChoice} from './computeThroughput'
 import {copy,deviceName,family,members,type Device,type FastRoofline,type Shell,type Role} from './sceneEditor'
-const p=defineProps<{shells:Shell[];enabled:Record<Role,boolean>;catalog:Record<string,Device>}>()
-const chosen=ref<Role>('remote_sensing'),unit=ref(''),install=ref('camera')
+const p=defineProps<{energyDefaults:EnergyDefaults;shells:Shell[];enabled:Record<Role,boolean>;catalog:Record<string,Device>}>()
+const chosen=ref<Role>(['#compute','#energy'].includes(location.hash)?'compute':'remote_sensing'),unit=ref(''),install=ref('camera')
 const shell=computed(()=>p.shells.find(s=>s.kind===chosen.value)!)
 const nodes=computed(()=>members(shell.value))
 watch([chosen,nodes],()=>{if(!nodes.value.includes(unit.value))unit.value=''})
 const devices=computed(()=>shell.value.overrides[unit.value]??shell.value.devices)
 const throughputChoices=reactive(new WeakMap<Device,ThroughputPresetChoice>())
+const energy=energyEditor(p.energyDefaults,throughputChoices)
+const supply=computed(()=>energy.supply(devices.value))
+const estimate=computed(()=>energy.estimate(devices.value))
+function energyPayload(){
+  const fleet=p.shells.find(s=>s.kind==='compute')
+  if(!fleet||!p.enabled.compute)return null
+  const ids=new Set(members(fleet))
+  const overrides=Object.entries(fleet.overrides).filter(([id])=>ids.has(id))
+  const invalid=[['',fleet.devices] as const,...overrides].find(([,list])=>!energy.valid(list))
+  if(invalid){
+    chosen.value='compute'
+    unit.value=invalid[0]
+    throw Error((unit.value||tr('计算星模板','Compute template'))+' · '+
+      tr('请检查设备功率、供电参数和电量范围','Check device power, supply and charge settings'))
+  }
+  const satellites=Object.fromEntries(overrides.map(([id,list])=>[id,energy.payload(list)]))
+  return {...energy.payload(fleet.devices),satellites}
+}
+defineExpose({energyPayload})
+watch(chosen,()=>{if(!(install.value in p.catalog))install.value='camera'})
 function hasVlmProfile(device:Device){return Boolean(device.hardware_id&&computePresets.gpu.some(preset=>preset.vlmHardwareId===device.hardware_id))}
 function defaultHbmPercent(device:Device){return device.hardware_id==='nvidia_h200'?96:100}
 function chooseThroughput(device:Device, choice:ThroughputPresetChoice|undefined){
@@ -29,12 +51,18 @@ function setRoofline(device:Device,key:keyof FastRoofline,event:Event){
 function editUnit(){
   const cloned=copy(shell.value.devices)
   shell.value.overrides[unit.value]=cloned
+  if(chosen.value==='compute')energy.clone(shell.value.devices,shell.value.overrides[unit.value])
   shell.value.overrides[unit.value].forEach((device,i)=>{
     const choice=throughputChoices.get(shell.value.devices[i])
     if(choice) throughputChoices.set(device,choice)
   })
 }
 function add(){
+  if(install.value==='battery'||install.value==='solar'){
+    supply.value[install.value]=true
+    install.value='camera'
+    return
+  }
   const item=copy(p.catalog[install.value])
   const prefix=item.kind.toUpperCase();let index=1
   while(devices.value.some(d=>d.id===prefix+'-'+index))index++
@@ -61,9 +89,18 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
 <fieldset class="plain editor-stack" :disabled="!!unit&&!shell.overrides[unit]">
 <div class="equipment" v-for="(d,i) in devices" :key="i"><strong>{{deviceName(d.kind)}}</strong>
 <label>{{tr('设备编号','Device ID')}}<input v-model.trim="d.id" required></label>
-<label>{{tr('功耗（W）','Power (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
+<label v-if="chosen==='compute'&&(d.kind==='cpu'||d.kind==='gpu')">{{tr('参考功率','Reference')}}
+  <output class="rated-power">{{energy.rating(d)}} W</output></label>
+<label v-else-if="chosen==='compute'&&(d.kind==='camera'||d.kind==='sar')">{{tr('常开功率（W）','Fixed load (W)')}}<input type="number" required min="0" step="any" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
+<span v-else aria-hidden="true"></span>
 <label>{{tr('产热（W）','Heat (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.heat_w" @input="watts(d,'heat_w',$event)"></label>
 <button type="button" @click="devices.splice(i,1)" :aria-label="tr('卸下','Remove')+' '+d.id">×</button>
+<div v-if="chosen==='compute'&&energy.isTerminal(d)" class="fields device-parameters">
+<label>{{d.kind==='laser'?'ISL':'GSL'}} {{tr('空闲功率','Idle')}} (W)
+  <input type="number" required min="0" step="any" v-model.number="energy.terminal(d).idle_w"></label>
+<label>{{d.kind==='laser'?'ISL':'GSL'}} {{tr('忙碌功率','Active')}} (W)
+  <input type="number" required :min="energy.terminal(d).idle_w" step="any" v-model.number="energy.terminal(d).active_w"></label>
+</div>
 <div v-if="d.kind==='camera'" class="fields device-parameters">
 <label>{{tr('视场半角（°）','Half field of view (°)')}}<input v-model.number="d.half_fov_deg" type="number" required min="0.001" max="89.999" step="any"></label>
 <label>{{tr('每边像元数','Pixels per side')}}<input v-model.number="d.pixels" type="number" required min="2" max="8192" step="2"></label>
@@ -98,5 +135,14 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
   <option value="lru">LRU</option>
 </select></label>
 </div></div>
-<div class="toolbar"><select v-model="install" :aria-label="tr('可安装设备','Device to install')"><option v-for="(_,k) in catalog" :key="k" :value="k">{{deviceName(String(k))}}</option></select>
-<button type="button" @click="add">＋ {{tr('安装设备','Install device')}}</button></div></fieldset></fieldset></template>
+<div class="toolbar"><select v-model="install" :aria-label="tr('可安装设备','Device to install')"><option v-for="(_,k) in catalog" :key="k" :value="k">{{deviceName(String(k))}}</option>
+<template v-if="chosen==='compute'">
+<option value="battery" :disabled="supply.battery">{{tr('电池','Battery')}}{{supply.battery?tr('（已安装）',' (installed)'):''}}</option>
+<option value="solar" :disabled="supply.solar">{{tr('太阳翼','Solar array')}}{{supply.solar?tr('（已安装）',' (installed)'):''}}</option>
+</template></select>
+<button type="button" @click="add">＋ {{tr('安装设备','Install device')}}</button></div>
+<EnergyInputs v-if="chosen==='compute'" :s="supply" :estimate="estimate"/>
+</fieldset></fieldset></template>
+<style scoped>
+.rated-power{display:block;padding:8px 0;color:var(--ink);font-weight:600;white-space:nowrap}
+</style>
