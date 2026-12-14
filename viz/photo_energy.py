@@ -44,7 +44,7 @@ class SatelliteEnergy(Contract):
     charge_efficiency: Efficiency = .95
     discharge_efficiency: Efficiency = .95
     platform_w: Power = 105
-    host_per_gpu_w: Power = 78.75
+    host_per_gpu_w: Power | None = None  # Legacy explicit override for saved API requests.
     laser_idle_w: Power = 15
     laser_active_w: Power = 70
     rf_idle_w: Power = 4
@@ -81,8 +81,14 @@ RATINGS = {"gpu": 350, "cpu": 200, "epyc-9654": 360, "xeon-8480": 350, "a64fx": 
            "a100": 400, "nvidia_a800": 400, "nvidia_h200": 700, "metax_c500": 350}
 
 
+# Eight-card reference node. An installed CPU is already metered by its own events.
+HOST_AUX_PER_GPU_W = (30 + 100 + 300) / 8  # memory, NIC/SSD, NVSwitch
+HOST_CPU_PER_GPU_W = 200 / 8
+
+
 def energy_defaults():
-    return dict(ratings=RATINGS, config=SatelliteEnergy().model_dump(mode="json"))
+    return dict(ratings=RATINGS, config=SatelliteEnergy().model_dump(mode="json"),
+                host_aux_per_gpu_w=HOST_AUX_PER_GPU_W, host_cpu_per_gpu_w=HOST_CPU_PER_GPU_W)
 
 
 class WorkMeter(Hardware):
@@ -181,6 +187,11 @@ def device_loads(platform, config):
     base = Counter(platform=config.platform_w)
     ports = {"laser": [], "rf": []}
     peak = config.platform_w
+    host_per_gpu = config.host_per_gpu_w
+    if host_per_gpu is None:
+        host_per_gpu = HOST_AUX_PER_GPU_W
+        if not any(d.kind == "cpu" for d in platform.devices):
+            host_per_gpu += HOST_CPU_PER_GPU_W
     for device in platform.devices:
         kind = device.kind
         if kind in ("gpu", "cpu"):
@@ -188,8 +199,8 @@ def device_loads(platform, config):
             peak += rating
             if kind == "gpu":
                 base["gpu_idle"] += idle
-                base["host"] += config.host_per_gpu_w
-                peak += config.host_per_gpu_w
+                base["host"] += host_per_gpu
+                peak += host_per_gpu
         elif kind in ports:
             terminal = config.terminals.get(device.id)
             if terminal:

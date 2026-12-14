@@ -43,6 +43,21 @@ class EnergyTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             EnergySettings(satellites={"b": {"capacity_wh": -3}})
 
+    def test_host_budget_and_consumption_follow_installed_processors(self):
+        cards = [GPU(id=f"g{i}", hardware_id="nvidia_h200") for i in range(8)]
+        cpu = NS(kind="cpu", id="cpu")
+        platforms = {node: NS(kind="compute", devices=devices, attitude=NS(samples=[]))
+                     for node, devices in [("implicit", cards), ("explicit", [*cards, cpu]), ("cpu", [cpu])]}
+        model = NS(platforms=platforms, pose=lambda node, at: ([7000, 0, 0], np.eye(3)))
+        physical = NS(pointing=model, sun_positions=[(0, (1.5e8, 0, 0))])
+        settings = EnergySettings(presets={"cpu": "epyc-9654"})
+        sats = energy_report(physical, [], {}, settings, 5, {})["satellites"]
+        for node, host, processor in [("implicit", 630, 0), ("explicit", 430, 360), ("cpu", 0, 360)]:
+            sat = sats[node]
+            self.assertAlmostEqual(sat["component_wh"].get("host", 0), host*5/3600)
+            self.assertEqual(sat["budget_w"], 105 + host + processor + sat["gpu_count"]*700)
+            self.assertEqual(sat["area_m2"], np.ceil(100 * sat["budget_w"] / (1361*.22*.92*.924))/100)
+
     def test_compute_equipment_and_per_node_settings(self):
         def device(kind, watts=None):
             return NS(id=kind, kind=kind, electrical_power_w=watts)
