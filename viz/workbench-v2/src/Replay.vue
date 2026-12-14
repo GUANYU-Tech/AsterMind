@@ -10,6 +10,7 @@ import OrbitView from './OrbitView.vue'
 import FleetOverview from './FleetOverview.vue'
 import FaultEvents from './FaultEvents.vue'
 import RunTiming from './RunTiming.vue'
+import EnergyReport from './EnergyReport.vue'
 const p=defineProps<{batch:Batch}>()
 function vlmHardwareName(id:string){
   return computePresets.gpu.find(preset=>preset.vlmHardwareId===id)?.name ?? id
@@ -109,6 +110,7 @@ onMounted(async()=>{try{api.value=await asset('batch-tracks.js') as TracksModule
 <span class="duration">{{batch.duration_s}} s</span><select v-model.number="speed" :aria-label="tr('播放速度','Playback speed')"><option v-for="n in playbackSpeeds" :key="n" :value="n">{{n}}×</option></select></section>
 <FaultEvents :batch="batch" :scene="scene" :task="selected" :time="time" @seek="jump"/>
 <RunTiming v-if="batch.phase_wall_s" :phases="batch.phase_wall_s" :total="batch.total_wall_s!" :rebuilds="batch.pointing_rebuilds??0"/>
+<EnergyReport v-if="batch.energy" :report="batch.energy" :node="node" :time="time" @seek="jump"/>
 <p v-if="error" role="alert">{{error}}</p><div class="replay-grid" :class="{tracking:node}">
 <aside class="card queue"><div class="section-title"><h2>{{node?tr('关联请求','Related requests'):tr('请求','Requests')}}</h2><code>{{visible.length}}</code></div>
 <input type="search" v-model="search" :placeholder="tr('搜索请求 ID','Search request ID')" :aria-label="tr('搜索请求','Search requests')">

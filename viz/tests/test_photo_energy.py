@@ -1,0 +1,111 @@
+"""Energy-only regressions for observation reports."""
+import json
+import unittest
+from collections import Counter
+from types import SimpleNamespace as NS
+
+import numpy as np
+from pydantic import ValidationError
+
+from astermind.builder.config.observation import QwenVLWorkload
+from astermind.builder.config.platform import GPU
+from viz.mission_scene import MissionScene, editor_defaults
+from viz.photo_batch import run_batch
+from viz.photo_energy import EnergySettings, activity, energy_report, generation, integrate, vlm_work
+from viz.tests.test_photo_batch import request
+
+
+class EnergyTest(unittest.TestCase):
+    def test_panel_rotation_tracking_and_shadow(self):
+        sun = [1.5e8, 0, 0]
+        pos = [7000, 0, 0]
+        self.assertEqual(generation(pos, np.eye(3), sun, "+X", 200), 200)
+        self.assertEqual(generation(pos, np.eye(3), sun, "-X", 200), 0)
+        tilted = [[.5, -.866, 0], [.866, .5, 0], [0, 0, 1]]
+        self.assertAlmostEqual(generation(pos, tilted, sun, "+X", 200), 100)
+        self.assertEqual(generation([-7000, 0, 0], tilted, sun, "tracking", 200), 0)
+
+    def test_capacity_defaults_and_overrides(self):
+        def platform(count):
+            return NS(devices=[GPU(id=f"g{i}") for i in range(count)], attitude=NS(samples=[]))
+        model = NS(platforms={"a": platform(0), "b": platform(8), "c": platform(2)},
+                   pose=lambda node, at: ([7000, 0, 0], np.eye(3)))
+        physical = NS(pointing=model, sun_positions=[(0, (1.5e8, 0, 0))])
+        config = EnergySettings(satellites={"c": {"capacity_wh": 6500, "area_m2": 0}}, normal="+X")
+        sats = energy_report(physical, [], {}, config, 5, {})["satellites"]
+        self.assertEqual([s["capacity_wh"] for s in sats.values()], [2500, 20000, 6500])
+        self.assertEqual(sats["c"]["samples"][-1][3], 0)
+        self.assertAlmostEqual(sats["b"]["samples"][-1][3], 1361 * .22 * .92 * 52.64 * 5 / 3600)
+        with self.assertRaises(ValidationError):
+            EnergySettings(initial_soc=.1, reserve_soc=.2)
+        with self.assertRaises(ValidationError):
+            EnergySettings(satellites={"b": {"capacity_wh": -3}})
+
+    def test_direct_supply_subsecond_burst_and_eclipse(self):
+        cfg = EnergySettings(initial_soc=.5, reserve_soc=0, load_efficiency=1,
+                             charge_efficiency=.8, discharge_efficiency=.5)
+        out = integrate(10, cfg, Counter(platform=360), {}, [(.25, .75, "matrix", 720)],
+                        {0: 720, 1: 0}, 2)
+        # 0.05 Wh surplus, 0.05 Wh short during the burst, 0.1 Wh in eclipse.
+        self.assertAlmostEqual(out["samples"][-1][1], 5 + .05*.8 - .15/.5)
+        self.assertAlmostEqual(out["served_wh"], .3)
+        self.assertAlmostEqual(out["component_wh"]["matrix"], .1)
+
+    def test_full_and_reserve_are_explicit_curve_points(self):
+        cfg = EnergySettings(initial_soc=.75, reserve_soc=.5, load_efficiency=1,
+                             charge_efficiency=1, discharge_efficiency=1)
+        out = integrate(1, cfg, Counter(platform=3600), {}, [], {0: 7200, 1: 0}, 2)
+        self.assertEqual(out["samples"][1][:2], [.25, 1])
+        self.assertEqual(out["samples"][-2][:2], [1.5, .5])
+        self.assertEqual((out["curtailed_wh"], out["unmet_wh"], out["served_wh"]), (.75, .5, 1.5))
+        self.assertEqual(out["samples"][-1], [2, .5, 2., 2., 1.5])
+        self.assertEqual(out["samples"][-2][-1], 1.5)
+
+    def test_shared_qwen_batch_and_relay_flows(self):
+        gpu = GPU(id="g", hardware_id="nvidia_h200")
+        platforms = {"A": NS(devices=(gpu,)), "B": NS(devices=())}
+        jobs, observations, items = [], {}, []
+        for i in (1, 3):
+            demo = NS(qwen_vl=QwenVLWorkload(prompt_tokens=16, output_tokens=i))
+            product = dict(model_id="Qwen/Qwen2.5-VL-3B-Instruct", model_input=dict(model_image_px=448))
+            jobs.append(NS(id=str(i), processing_demo=demo))
+            items.append((demo, product))
+            events = [dict(stage="processing", satellite="A", device="g", time_s=0, gpu_batch_id="shared"),
+                      dict(stage="processed", time_s=3),
+                      dict(stage="downlink", attempt=1, path=["A/terminal", "B/terminal", "site/terminal"])]
+            for t, phase in enumerate(("vision_encoding", "prefill", "decode")):
+                events.append(dict(stage=phase, time_s=t, duration_s=1))
+            observations[str(i)] = dict(product=product, events=events,
+                                         downlink_segments=[dict(start_s=3, end_s=4, attempt=1)])
+        loads = activity(jobs, observations, platforms)
+        totals = vlm_work(items)
+        self.assertAlmostEqual(sum(w for _, _, k, w in loads["A"] if k == "matrix"),
+                               sum(counts[0] for counts in totals.values()) * .52e-12)
+        self.assertEqual(loads["B"], [(3, 4, "laser", 1), (3, 4, "rf", 1)])
+        self.assertEqual(sum(k == "laser" for _, _, k, _ in loads["A"]), 1)
+
+    def test_earthdial_energy_is_observational(self):
+        defaults = editor_defaults()
+        definition = {field: defaults[field] for field in MissionScene.model_fields}
+        imager = next(s for s in definition["shells"] if s["kind"] == "remote_sensing")
+        next(d for d in imager["devices"] if d["kind"] == "gpu")["hardware_id"] = "nvidia_h200"
+        job = request("earthdial", "local", target=dict(name="Shanghai", lat_deg=30.274, lon_deg=120.155),
+                      processing_demo=dict(method="vlm", result_bytes=128,
+                                           earthdial=dict(prompt_tokens=32, output_tokens=32)))
+        del job["yaw_pitch_roll_deg"]
+        payload = dict(scenario="custom", definition=definition, requests=[job])
+        reference, frames = run_batch(dict(payload, energy=None))
+        result, replay = run_batch(dict(payload, energy={"satellites": {"EO-01-01": {"capacity_wh": 1}}}))
+        self.assertNotIn("energy", reference)
+        self.assertEqual(result["counts"], {"received": 1})
+        self.assertEqual(frames, replay)
+        for key in ("missions", "counts", "audit", "fault_events"):
+            self.assertEqual(result[key], reference[key])
+        energy = json.loads(json.dumps(result["energy"], allow_nan=False))
+        sat = energy["satellites"]["EO-01-01"]
+        self.assertGreater(sat["component_wh"]["matrix"], 0)
+        self.assertGreater(sat["component_wh"]["memory"], 0)
+        self.assertEqual(sat["samples"][0], [0, .8, 0, 0, 0])
+        self.assertEqual(sat["samples"][-1][0], result["duration_s"])
+        self.assertAlmostEqual(sat["samples"][-1][2], sat["served_wh"] + sat["unmet_wh"])
+        self.assertTrue(all(a[0] < b[0] and a[2] <= b[2] for a,b in zip(sat["samples"], sat["samples"][1:])))
