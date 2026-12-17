@@ -1,4 +1,5 @@
 """Spacecraft assemblies. Body axes and mount offsets use a right-handed body frame."""
+from collections import Counter
 from math import isclose
 from typing import Annotated, Literal
 
@@ -6,6 +7,7 @@ from pydantic import Field, FiniteFloat, TypeAdapter, model_validator
 
 from astermind.common.contracts import Contract, Identifier
 from .deployment import FastRoofline
+from .energy import RATINGS, SatelliteEnergy
 
 Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 Angle = Annotated[FiniteFloat, Field(ge=0, le=180)]
@@ -28,6 +30,11 @@ class Device(Contract):
     id: Identifier
     electrical_power_w: Nonnegative | None = None
     heat_w: Nonnegative | None = None
+
+    def power_levels(self, supply: SatelliteEnergy) -> tuple[float, float]:
+        """Return idle and full electrical load in W. Heat is not another load."""
+        watts = self.electrical_power_w or 0.
+        return watts, watts
 
     @model_validator(mode="before")
     @classmethod
@@ -55,6 +62,20 @@ class ComputeDevice(Device):
     """Processor installed on a satellite."""
 
     effective_gops: Annotated[FiniteFloat, Field(ge=1e-6, le=1e9)] = 10
+    idle_power_w: Nonnegative | None = None
+
+    def power_levels(self, supply):
+        hardware = getattr(self, "hardware_id", None)
+        active = self.electrical_power_w
+        if active is None:
+            active = RATINGS.get(supply.presets.get(self.id, hardware), RATINGS[self.kind])
+        idle = self.idle_power_w
+        if idle is None:
+            idle = (72. if hardware == "nvidia_h200" else 54.) if self.kind == "gpu" else 0.
+            idle = min(idle, active)
+        if idle > active:
+            raise ValueError(f"{self.id}: idle power exceeds active power")
+        return idle, active
 
 
 class CPU(ComputeDevice):
@@ -72,6 +93,18 @@ class GPU(ComputeDevice):
 
 class ImagingSensor(Device):
     mount: Mount = Mount(axis=(0, 0, 1))
+    capture_extra_w: Nonnegative = 0
+    capture_duration_s: Nonnegative = 0
+
+    @model_validator(mode="after")
+    def check_capture_load(self):
+        if self.capture_extra_w and not self.capture_duration_s:
+            raise ValueError("capture_extra_w requires a positive capture_duration_s")
+        return self
+
+    def power_levels(self, supply):
+        idle = self.electrical_power_w or 0.
+        return idle, idle + self.capture_extra_w
 
 
 class OpticalCamera(ImagingSensor):
@@ -102,6 +135,15 @@ class CommTerminal(Device):
     capture_deg: Angle = 10
     track_deg: Angle = 10
     max_track_deg_s: Positive = 30
+
+    def power_levels(self, supply):
+        terminal = supply.terminals.get(self.id)
+        if terminal:
+            return terminal.idle_w, terminal.active_w
+        active = self.electrical_power_w
+        if active is None:
+            active = getattr(supply, self.kind + "_active_w")
+        return min(getattr(supply, self.kind + "_idle_w"), active), active
 
     @model_validator(mode="after")
     def capture_within_tracking(self):
@@ -287,11 +329,30 @@ class Satellite(Contract):
     ecef_position_km: Vector | None = None
     kind: Literal["custom"] = "custom"
     attitude: Attitude = Attitude()
+    energy: SatelliteEnergy = Field(default_factory=SatelliteEnergy)
     body_radius_m: Annotated[FiniteFloat, Field(ge=0)] = 0
     devices: tuple[InstalledDevice, ...] = ()
 
+    def power_loads(self):
+        """Constant loads, per-port active increments and installed power budget in W."""
+        base = Counter(platform=self.energy.platform_w)
+        host = self.energy.host_w(self.devices)
+        if host:
+            base["host"] = host
+        ports = {"laser": [], "rf": []}
+        budget = sum(base.values())
+        for device in self.devices:
+            idle, active = device.power_levels(self.energy)
+            budget += active
+            key = device.kind + "_idle" if isinstance(device, ComputeDevice) else device.kind
+            base[key] += idle
+            if isinstance(device, CommTerminal):
+                ports[device.kind].append(active - idle)
+        return base, ports, budget
+
     @model_validator(mode="after")
     def validate_installation(self):
+        self.energy.check_charge()
         if len({dev.id for dev in self.devices}) != len(self.devices):
             raise ValueError("device IDs must be unique on their satellite")
         for dev in self.devices:
@@ -302,19 +363,33 @@ class Satellite(Contract):
         return self
 
 
+def _laser(identity, axis, grid_port=None, lateral=0.):
+    offset = tuple(.6 * x for x in axis)
+    return LaserTerminal(id=identity, grid_port=grid_port,
+                         mount=Mount(axis=axis, position_m=(offset[0] + lateral, *offset[1:])))
+
+
+ACCESS_LASER = _laser("ACCESS-1", (0, 0, 1))
+BACKBONE_LASERS = (
+    _laser("GRID-F", (1, 0, 0), "forward"), _laser("GRID-A", (-1, 0, 0), "aft"),
+    _laser("GRID-R", (0, 1, 0), "right"), _laser("GRID-L", (0, -1, 0), "left"),
+    _laser("ACCESS-1", (0, 0, 1), lateral=.1), _laser("ACCESS-2", (0, 0, 1), lateral=-.1),
+)
+
+
 class ComputeSatellite(Satellite):
     kind: Literal["compute"] = "compute"
-    devices: tuple[InstalledDevice, ...] = (GPU(id="gpu-1"),)
+    devices: tuple[InstalledDevice, ...] = (GPU(id="gpu-1"), ACCESS_LASER)
 
 
 class CommunicationSatellite(Satellite):
     kind: Literal["communication"] = "communication"
-    devices: tuple[InstalledDevice, ...] = (LaserTerminal(id="laser-1"), RFTerminal(id="rf-1"))
+    devices: tuple[InstalledDevice, ...] = (*BACKBONE_LASERS, RFTerminal(id="rf-1"))
 
 
 class RemoteSensingSatellite(Satellite):
     kind: Literal["remote_sensing"] = "remote_sensing"
-    devices: tuple[InstalledDevice, ...] = (OpticalCamera(id="camera-1"), Storage(id="storage-1"))
+    devices: tuple[InstalledDevice, ...] = (OpticalCamera(id="camera-1"), Storage(id="storage-1"), ACCESS_LASER)
 
 
 Platform = Annotated[Satellite | ComputeSatellite | CommunicationSatellite | RemoteSensingSatellite,

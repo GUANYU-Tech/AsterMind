@@ -3,6 +3,7 @@
 Communication progress, retry and completion belong solely to Comm.
 """
 import heapq
+from time import perf_counter
 from astermind.engine.clock import Time, ClockLog
 
 
@@ -27,6 +28,8 @@ class _EventEngine:
         heapq.heappush(self.heap, (time, priority, self.sequence, kind, request_id, payload))
 
     def run(self, *, stop_when=None):
+        timings = self.event_timings = {}
+        measure = getattr(self, "mission_transfers", False)
         while self.heap:
             # Drain callbacks at the last request's tick before ending the run.
             if stop_when is not None and self.heap[0][0] > self.now and stop_when():
@@ -40,12 +43,19 @@ class _EventEngine:
             if kind in {'link_state', 'network_update'} and (payload or {}).get('revision', 0) != self.net.revision:
                 continue
             self.log.append(dict(time_s=time, kind=kind, request_id=request_id))
+            if measure:
+                start = perf_counter()
             if kind in {'link_state', 'topology_sample', 'network_update'}:
                 policy = getattr(self, 'communication_policy', None)
                 if policy is not None:
                     policy.network_changed()
-                continue
-            getattr(self, 'on_' + kind)(None, payload)
+            else:
+                getattr(self, 'on_' + kind)(None, payload)
+            if measure:
+                label = getattr(payload, "event_kind", kind)
+                record = timings.setdefault(label, {"count": 0, "wall_s": 0.})
+                record["count"] += 1
+                record["wall_s"] += perf_counter() - start
         if self.end is not None:
             self.now = self.end
         if self.controller:

@@ -47,15 +47,16 @@ class RuntimeCommunication(CommunicationRouting):
         self.closed=False;self.routes=None;self.frame_deadline=None
         self._admission_rebalance_pending = False
         self._frame_version=None;self._frame_ticks=None;self._observed_network_state=None
+        self._mission_transfers = getattr(getattr(network, "host", None), "mission_transfers", False)
         self.delivery_paths={};self.used_ids=set()
         self.stats=dict(peak_active_flows=0,max_path_links=0,rate_allocations=0,
             allocation_wall_s=0.,route_wall_s=0.,retries=0,discarded_application_bytes=0.,
             cell_estimate_calls=0,cell_estimate_wall_s=0.,
             cell_estimate_context_calls=0,cell_estimate_context_wall_s=0.,
             network_notifications=0,coalesced_network_notifications=0,network_frame_builds=0,
-            network_frame_wall_s=0.)
+            network_frame_wall_s=0.,idle_network_notifications=0,full_network_frame_builds=0,
+            projected_transfer_links=0)
         if not shared_bandwidth:
-            self.stats['idle_network_notifications'] = 0
             self.fast_lane_templates = {}
 
     @property
@@ -81,7 +82,14 @@ class RuntimeCommunication(CommunicationRouting):
                 valid_until=self.routes.frame.valid_until_s
                 if valid_until is None or self.loop.now_s<valid_until:return self.routes
         started=perf_counter()
-        frame=self.network.frame_at(self.loop.now_s);self.routes=self.network.routes(frame)
+        if self._mission_transfers:
+            used = {key[0] for flow in self.flows.values() for key in flow['path_keys']}
+            self.routes = self.network.transfer_routes(self.loop.now_s, used)
+            self.stats['projected_transfer_links'] += len(self.routes.loaded)
+            frame = self.routes.frame
+        else:
+            frame=self.network.frame_at(self.loop.now_s);self.routes=self.network.routes(frame)
+            self.stats['full_network_frame_builds'] += 1
         self.capacities=resource_capacities(self.routes,self.policy)
         self.stats['network_frame_wall_s']+=perf_counter()-started
         self._frame_version=version;self._frame_ticks=self.loop.now_s.ticks
@@ -176,9 +184,14 @@ class RuntimeCommunication(CommunicationRouting):
         if f['task'] not in self.tasks:return
         routes=self._refresh();started=perf_counter()
         first_hop=self.tasks[f['task']].get('first_hop')
+        loaded = len(routes.loaded) if self._mission_transfers else 0
         try:
             route = initial_route if initial_route is not None else routes.route(
                 f['source'], f['target'], f['size'], first_hop=first_hop)
+            if self._mission_transfers:
+                routes.load_links(key[0] for key in route['resources'])
+                self.capacities = resource_capacities(routes, self.policy)
+                self.stats['projected_transfer_links'] += len(routes.loaded) - loaded
         except NoRouteError as error:
             if not getattr(routes.frame, 'can_wait_for_route', True):
                 self._later(0, lambda reason=str(error): self._fail(f['task'], reason),
@@ -248,11 +261,11 @@ class RuntimeCommunication(CommunicationRouting):
             return
         host = getattr(self.network, 'host', None)
         cache = getattr(host.net, '_path_route_cache', None) if host is not None else None
-        if not self.shared_bandwidth and observed is not None and not (self.tasks or self.flows):
+        if observed is not None and not (self.tasks or self.flows):
             # Keep path invalidation at every observed transition. Materialize
             # the Comm resource view only when a later quote or transfer uses it.
             if cache is not None and cache.entries:
-                cache.synchronize(host.net, host.now)
+                cache.observe_idle(host.net, host.now)
             if observed != (self._frame_ticks, self._frame_version):
                 self.routes = None
             self._observed_network_state = observed
@@ -261,7 +274,10 @@ class RuntimeCommunication(CommunicationRouting):
         self._settle();routes=self._refresh(force=True)
         # Updating path validity never rewrites an in-flight attempt. Only
         # actual lost resources below trigger retry; capacity changes rebalance.
-        if cache is not None:
+        if cache is not None and self._mission_transfers:
+            if cache.entries:
+                cache.observe_idle(host.net, host.now)
+        elif cache is not None:
             cache.synchronize(host.net, host.now)
         for f in tuple(self.flows.values()):
             if f['task'] not in self.tasks:continue
@@ -407,6 +423,11 @@ class RuntimeCommunication(CommunicationRouting):
         if first_hop is not None:
             if first_hop==source:raise ValueError('first hop must differ from source')
             routes=self._refresh()
+            if self._mission_transfers and first_hop in routes.adj:
+                a, b = self.network.network.resolve_pair(source, first_hop)
+                neighbor = self.network.host.net._pairs.get(tuple(sorted((a,b))))
+                if neighbor:
+                    routes.load_links([neighbor['link_id']])
             if first_hop not in routes.adj:raise ValueError(f'unknown first hop {first_hop}')
             if not any(key[2]==first_hop and routes.edges[key]['bandwidth_gbps']>0
                        for key in routes.adj.get(source,())):

@@ -40,3 +40,5 @@
 .archive-table a {color:var(--mint)}.archive-table td time {font-size:13px}
 @media(max-width:680px){.mission-layout{grid-template-columns:1fr}.mission-panel .fields{gap:10px}.mast-inner{gap:10px}.mast nav{gap:8px}}
 @media(max-width:380px){.brand .orbit-icon{display:none}.brand{font-size:15px}.mast-inner{padding-inline:9px}.mission-panel .fields{grid-template-columns:1fr}}
+.brand-label { display: grid; gap: 2px; line-height: 1; }
+.brand-label small { font-size: 12px; font-weight: 500; letter-spacing: normal; }

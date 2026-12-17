@@ -30,7 +30,7 @@ def association_key(state, edge, policy, time_s):
         normal = (origin[0], origin[1], origin[2] / (1 - 1 / 298.257223563)**2)
         norm = math.sqrt(sum(x*x for x in normal) * sum(x*x for x in sight))
         score = -sum(a*b for a, b in zip(normal, sight)) / norm if norm else 0.
-    return score, edge['distance_km'], edge['link_id']
+    return not edge.get('mission_direct', False), score, edge['distance_km'], edge['link_id']
 
 
 def select_ground_links(state, edges, time_s, retained=()):

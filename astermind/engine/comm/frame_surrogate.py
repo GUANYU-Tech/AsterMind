@@ -29,7 +29,12 @@ class FrameRoutes:
             satellite=v.satellite_id) for n,v in frame.node_states.items()})
         self.adj={n:[] for n in frame.node_states}
         self.edges={}
-        for link in frame.established_topology_graph:
+        self._add_links(frame.established_topology_graph)
+
+    def _add_links(self, links):
+        frame = self.frame
+        added = []
+        for link in links:
             a,b=link.source_node_id,link.target_node_id
             if any(k in link.attributes for k in ("reverse_bandwidth_bps","reverse_bandwidth_gbps","reverse_latency_ns","reverse_propagation_delay_s")):
                 raise ValueError(f"{link.link_id}: asymmetric parameters require a directional Frame contract")
@@ -48,6 +53,8 @@ class FrameRoutes:
                     raise ValueError(f"unknown duplex mode: {direction}")
                 if direction=="shared":self.edges[key]["resource_key"]=(link.link_id,"shared")
                 self.adj[src].append(key)
+                added.append(key)
+        return added
 
     def _result(self,path,keys,size):
         bandwidth=min((self.edges[k]["bandwidth_gbps"] for k in keys),default=float("inf"))

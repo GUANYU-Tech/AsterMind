@@ -75,6 +75,32 @@ def _sun_positions(earth_fixed=None):
 
 
 class Sgp4GeometryTests(unittest.TestCase):
+    def test_sparse_ground_windows_match_dense_wgs84_samples(self):
+        from astermind.builder.orbit.sgp4.geometry import sampled_ground_windows
+        from astermind.builder.orbit.sgp4.trace import _sgl_window_rows
+        earth = _earth_fixed()
+        sites = [Sgp4GroundIngress(str(i), lat, lon, 0.5, mask) for i, (lat, lon, mask) in enumerate(
+            ((0, 0, 90), (60, 120, -15), (90, 0, -90), (0, 180, 10), (-38, 179.9, 0)))]
+        for flipped in (False, True):
+            samples = tuple(replace(s, position_itrs_km=tuple(-x for x in s.position_itrs_km))
+                            if flipped and s.time_s else s for s in earth.samples)
+            frame = replace(earth, samples=samples)
+            dense = evaluate_sgp4_geometry(frame, ground_ingresses=sites, sun_positions=_sun_positions(),
+                                           sample_hold=True)
+            self.assertEqual(sampled_ground_windows(frame, (0.,60.), sites), _sgl_window_rows(dense))
+
+    def test_window_only_matches_detailed_samples_at_transitions_and_final_sample(self):
+        from astermind.builder.orbit.sgp4.geometry import sampled_isl_windows
+        from astermind.builder.orbit.sgp4.trace import _isl_window_rows
+        earth = _earth_fixed()
+        pairs = [("sat-a", "sat-b")]
+        for visible in ((True, True), (True, False), (False, True), (False, False)):
+            rows = tuple(replace(s, position_itrs_km=(6960., 100., 0.))
+                         if s.satellite_id == "sat-b" and visible[int(s.time_s / 60)] else s for s in earth.samples)
+            sample = replace(earth, samples=rows)
+            reference = evaluate_sgp4_geometry(sample, isl_pairs=pairs, sun_positions=_sun_positions(sample), sample_hold=True)
+            self.assertEqual(sampled_isl_windows(sample, (0., 60.), pairs), _isl_window_rows(reference))
+
     def test_wgs84_sgl_isl_and_conical_shadow_facts(self):
         result = evaluate_sgp4_geometry(
             _earth_fixed(),

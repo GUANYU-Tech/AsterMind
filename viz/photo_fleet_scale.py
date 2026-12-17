@@ -43,7 +43,8 @@ def fleet(satellites, lane_spacing_s=0):
     defaults = editor_defaults()
     definition = {key: defaults[key] for key in MissionScene.model_fields}
     definition.update(duration_s=DURATION_S, step_s=STEP_S, pointing_sampling="sample_hold",
-                      dynamic_islsim_pointing_loss=False)
+                      dynamic_islsim_pointing_loss=False,
+                      link_rates=dict(ground_uplink_gbps=.04, ground_downlink_gbps=.04, optical_terminal_gbps=.08))
     for shell in definition["shells"]:
         shell.update(planes=2, satellites_per_plane=satellites // 2)
         for device in shell["devices"]:
@@ -83,9 +84,6 @@ def fleet(satellites, lane_spacing_s=0):
     manifest = MissionScene.model_validate(definition).manifest()
     network = manifest["network"]
     network["explicit_pairs"] = pairs
-    network["link_profiles"]["sgl"]["bandwidth_bps"] = 40e6
-    network["link_profiles"]["communication_isl"]["bandwidth_bps"] = 80e6
-    network["link_profiles"]["cross_layer"]["bandwidth_bps"] = 80e6
     return definition, manifest, lanes, centers
 
 

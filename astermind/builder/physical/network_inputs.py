@@ -128,7 +128,17 @@ def _cell_geometry_overrides(formation, cell_ids, *, observed=False):
 
 
 def materialize_network_input(manifest, base_dir="."):
-    result = snapshot_network_input(manifest, base_dir)
+    return _materialize(snapshot_network_input(manifest, base_dir), base_dir)
+
+
+def materialize_network_snapshot(snapshot, base_dir="."):
+    """Expand an already bound input, keeping its cache identity immutable."""
+    result = (deepcopy(snapshot) if "constellations" in snapshot
+              else {**snapshot, "time": dict(snapshot.get("time", {}))})
+    return _materialize(result, base_dir)
+
+
+def _materialize(result, base_dir):
     result.setdefault("time", {}).setdefault("step_s", 1.0)
     result["time"].setdefault("duration_s", 600.0)
     if "constellations" not in result:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import itertools
 import math
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -35,6 +34,7 @@ def generate_orbit_trace(
     _bundle_sink=None,
     _compact=False,
     _file_hashes=None,
+    _window_only=False,
 ) -> OrbitTraceManifest:
     """Compute bounded batches without writing intermediate trace files."""
     from astermind.builder.orbit.sgp4.precompute import generate
@@ -46,7 +46,7 @@ def generate_orbit_trace(
                     ground_ingresses, isl_pairs, valid_for_paper_main_results,
                     warnings, workers, progress or (lambda stage: None),
                     _timings if _timings is not None else {}, _bundle_sink,
-                    _compact, _file_hashes)
+                    _compact, _file_hashes, _window_only)
 
 
 def _merge_sample_windows(rows, kind):
@@ -82,13 +82,6 @@ def _state_partition(args):
         bundle, simulation_epoch_utc=epoch, sample_times_s=times
     )
     return propagation, transform_sgp4_teme_to_itrs(propagation)
-
-
-def _limit_worker():
-    if hasattr(os, "sched_getaffinity"):
-        cpus = sorted(os.sched_getaffinity(0))
-        if len(cpus) > 1:
-            os.sched_setaffinity(0, cpus[:-1])
 
 
 def _geometry_partition(args):

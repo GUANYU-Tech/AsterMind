@@ -8,7 +8,7 @@ from astermind.common.topology import pairs_for
 from astermind.engine.setup.network_spec import NetworkSpec
 
 
-def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
+def candidate_links(spec: NetworkSpec, *, ground_windows=None) -> tuple[dict, ...]:
     nodes = {n.node_id: n for n in spec.nodes}
     edges: dict[tuple[str, str], str] = {}
     patches: set[tuple[str, str]] = set()
@@ -36,7 +36,8 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
         edges[tuple(sorted((a, b)))] = kind
 
     comm = sorted(
-        (n for n in spec.nodes if n.role == "communication"), key=lambda n: n.node_id
+        (n for n in spec.nodes if n.role == "communication" and
+         (spec.relay_access_pairs is None or (n.platform or {}).get("kind") == "communication")), key=lambda n: n.node_id
     )
     if spec.communication_shells:
         for shell in spec.communication_shells:
@@ -51,6 +52,9 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
                 cross_plane_offset=shell.get("cross_plane_offset", 0),
                 seam_slot_offset=shell.get("seam_slot_offset", 0),
                 explicit_pairs=tuple(tuple(p) for p in shell.get('explicit_pairs', ())),
+                direct_imaging_compute_pairs=(),
+                ground_peer_ids=None,
+                relay_access_pairs=() if spec.relay_access_pairs is not None else None,
                 cell_topologies={},
                 cell_link_overrides={},
                 cell_egress_policies={},
@@ -149,18 +153,30 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
         for a, b in pairs_for(members, topology):
             add(a, b, "cell_isl")
     ingress = [n for n in compute if spec.external_member(n)]
-    for n in ingress:
-        for relay in comm:
-            add(n.node_id, relay.node_id, "cross_layer")
+    if spec.relay_access_pairs is None:
+        for n in ingress:
+            for relay in comm:
+                add(n.node_id, relay.node_id, "cross_layer")
+    else:
+        for client, relay in spec.relay_access_pairs:
+            add(client, relay, "cross_layer")
+    for imager, compute_node in spec.direct_imaging_compute_pairs:
+        add(imager, compute_node, "cross_layer")
     if spec.inter_cell_links:
         for i, a in enumerate(ingress):
             for b in ingress[i + 1 :]:
                 if a.cell_id != b.cell_id:
                     add(a.node_id, b.node_id, "inter_cell")
-    for ground in (n for n in spec.nodes if n.role == "ground"):
-        for node in spec.nodes:
-            if node.role in spec.ground_roles and spec.external_member(node):
-                add(ground.node_id, node.node_id, "sgl")
+    peers = {n.node_id for n in spec.nodes if n.role in spec.ground_roles and spec.external_member(n)}
+    peers.update(spec.ground_peer_ids or ())
+    if ground_windows is not None and spec.ground_peer_ids is not None:
+        for row in ground_windows:
+            if row["satellite_id"] in peers:
+                add(row["ingress_id"], row["satellite_id"], "sgl")
+    else:
+        for ground in (n for n in spec.nodes if n.role == "ground"):
+            for peer in peers:
+                add(ground.node_id, peer, "sgl")
     for pair in spec.explicit_pairs:
         if len(pair) != 2:
             raise ValueError("explicit_pairs requires endpoint pairs")
@@ -189,6 +205,11 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
             raise ValueError(f"missing link profile: {profile}")
         return profile
 
+    direct = {tuple(sorted(pair)) for pair in spec.direct_imaging_compute_pairs}
+    if spec.relay_access_pairs is not None:
+        direct.update(pair for pair, kind in edges.items() if kind == "sgl" and any(
+            (nodes[n].platform or {}).get("kind") in {"remote_sensing", "compute"} for n in pair))
+
     return tuple(
         {
             "profile_id": profile_id(a, b, kind),
@@ -196,11 +217,19 @@ def candidate_links(spec: NetworkSpec) -> tuple[dict, ...]:
             "endpoint_a": a,
             "endpoint_b": b,
             "kind": kind,
+            **({"mission_direct": True} if (a, b) in direct else {}),
+            **({"preferred_access": any((nodes[n].platform or {}).get("kind") == "communication" for n in (a, b))}
+               if spec.prefer_imaging_relay and kind == "cross_layer" and any(
+                   (nodes[n].platform or {}).get("kind") == "remote_sensing" for n in (a, b)) else {}),
             **({'grid_ports': grid_ports[a, b]} if (a, b) in grid_ports else {}),
             **({'topology_patch': 'ronchetti_intra_orbit'} if (a, b) in patches else {}),
         }
         for (a, b), kind in sorted(edges.items())
     )
+
+def preferred_access(edge):
+    return edge.get("preferred_access", edge.get("mission_direct", False))
+
 
 def connection_priority(self, edge, t):
     score = edge['distance_km']
@@ -212,7 +241,7 @@ def connection_priority(self, edge, t):
         a,b=edge['endpoint_a'],edge['endpoint_b']
         score = -min(self._nominal_directional_attributes(edge, a, b, t)['bandwidth_bps'],
                      self._nominal_directional_attributes(edge, b, a, t)['bandwidth_bps'])
-    return (1.0 if edge.get('topology_patch') else 0.0,score,edge['distance_km'],edge['link_id'])
+    return (not preferred_access(edge), bool(edge.get('topology_patch')), score,edge['distance_km'],edge['link_id'])
 
 
 candidate_links.__module__ = 'astermind.engine.topology'

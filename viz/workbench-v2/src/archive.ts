@@ -10,13 +10,19 @@ export interface Mission {
   plan: {status:string; reason?:string; blocking_tasks?:string[]; command?:{satellite:string;camera:string;capture_s?:number;compute_satellite?:string;yaw_pitch_roll_deg?:number[];image_bytes?:number}}
   observation: {status:string;events:EventRow[];original?:{bytes:number;metadata_bytes?:number;metadata?:{format:string;data_bytes:number;width_pixels:number;height_pixels:number;bands:number;bits_per_sample:number};width_pixels?:number;height_pixels?:number;bands?:number;bits_per_sample?:number};product?:{model_id?:string;hardware_id?:string;result_type?:string;bytes:number;processing_method?:'compress'|'vlm'|'detect';estimated_duration_s?:number;effective_gops?:number;phase_durations_s?:Record<string,number>;gpu_batch_id?:string;gpu_batch_size?:number;model_input?:VLMImageInput;fast_roofline?:{tensor_percent:number;hbm_percent:number}};uplink_segments?:{start_s:number;end_s:number;bytes:number;attempt:number}[]}
 }
-export interface SatelliteEnergy {
+export interface PowerSummary {
+  power_samples:[number,number][] // Step changes in total platform and device load, before distribution losses.
+  average_power_w:number; peak_power_w:number; total_energy_wh:number
+}
+export interface SatelliteEnergy extends Partial<PowerSummary> {
+  kind?:string
   capacity_wh:number; area_m2:number; normal:string; gpu_count:number; budget_w?:number
   samples:[number,number,number,number,number][] // time (s), battery, bus demand, generation, served (Wh)
   minimum_wh:number; unmet_wh:number; curtailed_wh:number; served_wh:number
   component_wh:Record<string,number>
 }
 export interface EnergyReport {
+  fleet?:PowerSummary & {served_wh:number;unmet_wh:number}
   solar_step_s:number; satellites:Record<string,SatelliteEnergy>
   settings:{reserve_soc:number; initial_soc:number; solar_efficiency:number}
 }
@@ -27,7 +33,7 @@ export interface Batch {
   phase_wall_s?:Record<string,number>; total_wall_s?:number; pointing_rebuilds?:number
 }
 export interface Outage {target_type:'node'|'link';target_id:string;start_s:number;end_s:number}
-export interface Station {ingress_id:string;lat_deg:number;lon_deg:number;min_elevation_deg?:number}
+export interface Station {ingress_id:string;lat_deg:number;lon_deg:number;min_elevation_deg?:number;terminal_count?:number}
 export interface Scene {actors:Record<string,{platform:{kind:string;devices:{id:string;kind:string;capacity_bytes?:number;block_size_bytes?:number}[]};frames:unknown[]}>;stations:Station[]}
 export interface Track {
   id:string;mission:Mission;service:{kind:string;start:number;end:number;path:string[]}[]

@@ -61,7 +61,7 @@ class ObservationPassTests(unittest.TestCase):
     def test_late_receipt_fails_even_when_the_original_reaches_ground(self):
         from viz.observation_lab import simulate
         task = dict(id="late", satellite="SW-EO-01", camera="PAN-1", ground_station="Shanghai-RX",
-                    capture_s=100, delivery_deadline_s=101, yaw_pitch_roll_deg=[0,0,0])
+                    capture_s=100, delivery_deadline_s=100.001, yaw_pitch_roll_deg=[0,0,0])
         row = simulate(dict(fixed_photo=task))["observation"]
         self.assertEqual(row["status"], "failed")
         self.assertIn("received_late", [e["stage"] for e in row["events"]])
@@ -178,7 +178,7 @@ class ObservationPassTests(unittest.TestCase):
         self.assertLess(run["contacts"][0][1], 100)
         self.assertGreater(run["contacts"][1][0], 100)
         self.assertAlmostEqual(events["downlink"], run["contacts"][1][0])
-        self.assertGreater(events["received"], events["downlink"] + 1536**2 * 8 / 2e6 - 0.001)
+        self.assertGreater(events["received"] - events["downlink"], 1536**2 * 8 / 20e9)
 
     def test_raw_strip_waits_for_contact_and_delivers_the_rectangular_raster(self):
         from PIL import Image

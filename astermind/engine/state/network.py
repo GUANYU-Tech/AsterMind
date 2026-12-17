@@ -11,7 +11,7 @@ from collections import Counter
 from typing import Any
 
 from astermind.engine.association import select_ground_links
-from astermind.engine.policies.connection import connection_priority
+from astermind.engine.policies.connection import connection_priority, preferred_access
 from astermind.engine.topology import candidate_links
 from astermind.engine.setup.network_spec import NetworkSpec
 from astermind.engine.setup.radio_capacity import capacity_pools, directional_profile, hop_pools, radio_parameters
@@ -53,7 +53,7 @@ class NetworkState:
         self.trace, self.spec = trace, spec
         self.nodes = {n.node_id: n for n in spec.nodes}
         self.pool_capacities = capacity_pools(self.nodes)
-        self.edges = candidate_links(spec)
+        self.edges = candidate_links(spec, ground_windows=trace.sgl_windows)
         for edge in self.edges:
             hop_pools(self.nodes, edge['endpoint_a'], edge['endpoint_b'])
             hop_pools(self.nodes, edge['endpoint_b'], edge['endpoint_a'])
@@ -132,6 +132,9 @@ class NetworkState:
         self.edges = tuple(edge for edge in self.edges if edge['kind'] not in {'sgl', 'cross_layer'} or
                            any(float(w['start_s']) < self.end_s and float(w['end_s']) > self.start_s
                                for w in self.windows.get((edge['endpoint_a'], edge['endpoint_b']), ())))
+        self.has_mission_backbone = any((n.platform or {}).get("kind") == "communication" for n in spec.nodes)
+        self.direct_mission_peers = {(e["endpoint_a"], e["endpoint_b"]): e["link_id"]
+                                     for e in self.edges if e.get("mission_direct")}
         self._set_attribute_boundaries()
         self.frames: list[dict] = []
         self.events: list[dict] = []
@@ -145,6 +148,9 @@ class NetworkState:
         self.manual_disabled_links = set()
         self.added_edge_ids = set()
         self.pointing = None
+        # Per-edge changes before terminal allocation. A DOWN link can still
+        # be eligible and win a terminal released by another spacecraft.
+        self.eligibility = {}
         self.pat_crossings = prepared.get("pat_crossings", {}) if prepared else {}
         platforms = [n.platform for n in spec.nodes if n.platform is not None]
         if platforms:
@@ -152,6 +158,7 @@ class NetworkState:
             optical_degree = Counter(edge[key] for edge in self.edges if edge['kind'] != 'sgl'
                                      for key in ('endpoint_a', 'endpoint_b'))
             self.pointing = PointingModel(trace, platforms, self.ground_positions,
+                                          dedicated_grid=spec.relay_access_pairs is not None,
                                           single_peer_nodes={n for n, degree in optical_degree.items() if degree == 1},
                                           grid_nodes={edge[key] for edge in self.edges if 'grid_ports' in edge
                                                       for key in ('endpoint_a', 'endpoint_b')},
@@ -171,13 +178,13 @@ class NetworkState:
                 setattr(self, name, prepared[name])
             self.edge_by_id = {edge['link_id']: edge for edge in self.edges}
             self.link_times = {key: [row['time_s'] for row in rows] for key, rows in self.link_frames.items()}
-        if any(f['target_type'] == 'link' and f['target_id'] not in self.candidate_edge_ids for f in spec.faults):
+        if not self.known_fault_links(spec):
             raise ValueError("unknown fault link")
         self.frame_times = [f["time_s"] for f in self.frames]
 
-    def _set_attribute_boundaries(self):
+    def _set_attribute_boundaries(self, *, in_memory=False):
         self.attribute_boundaries = {}
-        if self.physical_attributes is not None:
+        if self.physical_attributes is not None or in_memory:
             for edge in self.edges:
                 profiles = (self.spec.link_profiles[edge.get('profile_id',edge['kind'])],
                             *(directional_profile(self.nodes,self.spec.link_profiles,edge,source)
@@ -337,7 +344,8 @@ class NetworkState:
             return 'external_isl'
         return 'isl'
 
-    def _compile(self, from_s=None, *, reuse_crossings=()) -> None:
+    def _compile(self, from_s=None, *, reuse_crossings=(), offline_pointing=None,
+                 cached_eligibility=None, decision_ticks=()) -> None:
         """Store only per-link changes; never copy the whole graph per event."""
         compile_start = self.start_s if from_s is None else from_s
         shared_drives = {} if self.pointing and self.pointing.shared_drives else None
@@ -357,12 +365,23 @@ class NetworkState:
                                             if row['time_s'] < compile_start] for edge in self.edges}
         self.edge_by_id = {edge["link_id"]: edge for edge in self.edges}
         self.allocation_checks = {"passed": True, "max_pool_usage": {}}
-        queue = []
+        queue = [(t, 3, "", None) for t in decision_ticks]
+        heapq.heapify(queue)
         previous_crossings = self.pat_crossings
         self.pat_crossings = {}
+        previous_eligibility = self.eligibility
+        self.eligibility = {}
         # Prepare one edge at a time, retaining only changes of physical
         # eligibility, not edge_count × sample_count attribute dictionaries.
         base_times = self.environment_times
+        from astermind.engine.setup.islsim import feasible_range_bracket
+        brackets = {}
+        from time import perf_counter
+        started = perf_counter()
+        pat_seconds = 0.
+        waiting_links = set()
+        granted = set()
+        reused_eligibility = 0
         for t in base_times[:-1]:
             if t >= compile_start:
                 heapq.heappush(queue, (t, -1, "", None))
@@ -372,7 +391,36 @@ class NetworkState:
         for edge in self.edges:
             link_id = edge["link_id"]
             profile = self.spec.link_profiles[edge.get("profile_id", edge["kind"])]
+            saved = previous_eligibility.get(link_id)
+            offline = offline_pointing.pop(link_id, None) if offline_pointing is not None else None
+            reuse = cached_eligibility is not None and link_id in cached_eligibility
+            if reuse:
+                reused_eligibility += 1
+                if all(row["state"] == "DOWN" or row["end_s"] <= compile_start for row in old_frames[link_id]):
+                    waiting_links.add(link_id)
+                if link_id in previous_crossings:
+                    self.pat_crossings[link_id] = previous_crossings[link_id]
+            elif offline is not None and offline[2] is not None:
+                saved = offline[2]
+                if not self.pointing.sample_hold:
+                    self.pat_crossings[link_id] = offline[0]
+            if reuse or (offline is not None and offline[2] is not None):
+                self.eligibility[link_id] = saved
+                for i, (start, reason, capture, track) in enumerate(saved):
+                    end = saved[i + 1][0] if i + 1 < len(saved) else self.end_s
+                    if end <= compile_start:
+                        continue
+                    t = max(start, compile_start)
+                    attr = dict(edge, time_s=t, reason=reason, available_until_s=end,
+                                distance_km=self.distance(edge, t))
+                    if capture is not None:
+                        attr.update(capture=capture, track=track)
+                    heapq.heappush(queue, (t, 0, link_id, attr))
+                for t in self._capacity_changes(edge, profile, compile_start):
+                    heapq.heappush(queue, (t, 2, link_id, None))
+                continue
             windows = self.windows.get((edge["endpoint_a"], edge["endpoint_b"]), ())
+            probed = {}
             ticks = {compile_start, self.end_s}
             cached = previous_crossings.get(link_id) if link_id in reuse_crossings else None
             crossings = set(cached if cached is not None else
@@ -380,13 +428,18 @@ class NetworkState:
             ticks.update(self.fault_boundaries)
             ticks.update(next((t for t in base_times if t > b), self.end_s)
                          for b in self.fault_boundaries)
+            if offline is not None:
+                cached, probed, _ = offline
+                crossings = set(cached)
             for window in windows:
                 low = max(self.start_s, float(window["start_s"]))
                 high = min(self.end_s, float(window["end_s"]))
                 ticks.update((low, high))
                 if (cached is None and self._uses_pointing(edge) and not self.pointing.sample_hold
                         and max(low, compile_start) < high):
-                    crossings.update(self.pointing.changes(edge, max(low, compile_start), high))
+                    probe_start = perf_counter()
+                    crossings.update(self.pointing.changes(edge, max(low, compile_start), high, samples=probed))
+                    pat_seconds += perf_counter() - probe_start
                 ticks.update(
                     base_times[
                         bisect.bisect_right(base_times, low) : bisect.bisect_left(
@@ -399,31 +452,93 @@ class NetworkState:
                 self.pat_crossings[link_id] = sorted(crossings)
                 ticks.update(crossings)
             ticks = sorted(t for t in ticks if compile_start <= t < self.end_s)
-            attrs = [self._geometry_attributes(edge, t) for t in ticks]
+            profile_id = edge.get("profile_id", edge["kind"])
+            if profile_id not in brackets and profile.capacity_model == "islsim" and self.physical_attributes is None:
+                brackets[profile_id] = feasible_range_bracket(profile)
+            bracket = brackets.get(profile_id)
+            simple = ((profile.capacity_model == "fixed" or bracket is not None) and profile.sun_exclusion_angle_deg is None
+                      and not edge.get("topology_patch") and not self.observed_faults
+                      and link_id not in self.manual_disabled_links)
+            if simple:
+                # Allocation only needs changes of eligibility. Evaluate full budgets
+                # later for emitted history rows and real transport queries.
+                intervals = [(float(w["start_s"]), float(w["end_s"])) for w in windows]
+                attrs = []
+                for t in ticks:
+                    reason = None
+                    if not any(lo <= t < hi for lo, hi in intervals):
+                        reason = "geometry_blocked"
+                    else:
+                        distance = self.distance(edge, t)
+                        if profile.max_distance_km is not None and distance > profile.max_distance_km:
+                            reason = "out_of_range"
+                        elif bracket is not None:
+                            if distance <= 0 or bracket[0] < distance < bracket[1]:
+                                reason = self._geometry_attributes(edge, t)["reason"]
+                            elif distance >= bracket[1]:
+                                reason = "link_budget_infeasible"
+                    attrs.append({"reason": reason})
+            else:
+                attrs = [self._geometry_attributes(edge, t) for t in ticks]
             if self._uses_pointing(edge):
                 visible = [t for t, attr in zip(ticks, attrs) if attr["reason"] is None]
                 if visible:
-                    options = iter(self.pointing.probe_options(edge, visible))
-                    for attr in attrs:
+                    missing = [t for t in visible if t not in probed]
+                    if missing:
+                        probe_start = perf_counter()
+                        probed.update(zip(missing, self.pointing.probe_options(edge, missing)))
+                        pat_seconds += perf_counter() - probe_start
+                    for t, attr in zip(ticks, attrs):
                         if attr["reason"] is None:
-                            capture, track, reason = next(options)
+                            capture, track, reason = probed[t]
                             attr.update(capture=capture, track=track, reason=None if track else reason)
             for t, attr in zip(ticks, attrs):
                 if not changes or any(changes[-1].get(k) != attr.get(k) for k in ("reason", "capture", "track")):
-                    changes.append({"time_s": t, **attr})
+                    changes.append({**edge, "time_s": t, "distance_km": self.distance(edge, t), **attr})
             for i, attr in enumerate(changes):
                 attr["available_until_s"] = (
                     changes[i + 1]["time_s"] if i + 1 < len(changes) else self.end_s
                 )
                 heapq.heappush(queue, (attr["time_s"], 0, link_id, attr))
-            schedules = (profile, *(directional_profile(self.nodes, self.spec.link_profiles, edge, source)
-                                   for source in (edge['endpoint_a'], edge['endpoint_b'])))
-            for t in sorted({t for p in schedules for t, _ in p.capacity_schedule}):
-                if compile_start < t < self.end_s:
-                    heapq.heappush(queue, (t, 2, link_id, None))
+            if self.pointing:
+                history = [row for row in saved or () if row[0] < compile_start]
+                for attr in changes:
+                    row = (attr["time_s"], attr["reason"], attr.get("capture"), attr.get("track"))
+                    if not history or row[1:] != history[-1][1:]:
+                        history.append(row)
+                self.eligibility[link_id] = tuple(history)
+            for t in self._capacity_changes(edge, profile, compile_start):
+                heapq.heappush(queue, (t, 2, link_id, None))
+        allocation_start = perf_counter()
         eligible = {}
         states = seed
         latest = {}
+        incident = {}
+        used, busy, assigned = Counter(), set(), {}
+        pools = {k: tuple((e[n], self._terminal_pool(e[n], e["kind"])) for n in ("endpoint_a", "endpoint_b"))
+                 for k, e in self.edge_by_id.items()}
+
+        def reserve(key, state, delta):
+            devices = self._device_keys(self.edge_by_id[key], state.get("terminal_pair", ()))
+            if delta > 0:
+                busy.update(devices)
+                if key in waiting_links:
+                    granted.add(key)
+            else:
+                busy.difference_update(devices)
+            for pool in pools[key]:
+                used[pool] += delta
+                links = assigned.setdefault(pool, set())
+                if delta > 0:
+                    links.add(key)
+                else:
+                    links.remove(key)
+
+        for key, state in states.items():
+            reserve(key, state, 1)
+        follow_up = set()
+        weight_time = compile_start
+        retain_until_event = skipped_sample = False
         all_times = {self.start_s, self.end_s, compile_start,
                      *(f['time_s'] for f in self.frames if f['time_s'] < compile_start)}
         while queue:
@@ -434,6 +549,9 @@ class NetworkState:
             if t >= self.end_s:
                 break
             all_times.add(t)
+            if retain_until_event and all(kind == -1 for _, kind, _, _ in batch):
+                skipped_sample = True
+                continue
             changed = set()
             refresh = any(kind == -1 for _, kind, _, _ in batch)
             for _, kind, link_id, attr in batch:
@@ -444,53 +562,73 @@ class NetworkState:
                     changed.add(link_id)
                     if attr["reason"] is None:
                         eligible[link_id] = attr
+                        for node, _ in pools[link_id]:
+                            incident.setdefault(node, set()).add(link_id)
                     else:
                         eligible.pop(link_id, None)
+                        for node, _ in pools[link_id]:
+                            if node in incident:
+                                incident[node].discard(link_id)
                 elif kind == 2 or (
                     link_id in states and t in (states[link_id]["setup_start_s"], states[link_id]["ready_s"])
                 ):
                     changed.add(link_id)
             # Only currently eligible edges participate in allocation. Refresh
             # their sampled weights without retaining a dense attribute history.
-            if refresh or any(kind == 2 for _, kind, _, _ in batch):
-                for link_id, old in tuple(eligible.items()):
-                    attr = {
-                        **old,
-                        **self._geometry_attributes(self.edge_by_id[link_id], t),
-                    }
-                    eligible[link_id] = latest[link_id] = attr
-            for link_id in list(states):
+            if refresh or skipped_sample or any(kind == 2 for _, kind, _, _ in batch):
+                skipped_sample = False
+                weight_time = t
+            dirty_nodes = set()
+            check = changed | follow_up
+            follow_up = {k for k in changed if k in states and t == states[k]["ready_s"]}
+            for link_id in check.intersection(states):
                 pair = states[link_id].get("terminal_pair")
                 allowed = eligible.get(link_id, {})
                 phase = "track" if states[link_id]["ready_s"] < t else "capture"
                 if link_id not in eligible or (pair and tuple(pair) not in allowed.get(phase, ())):
-                    states.pop(link_id)
+                    reserve(link_id, states.pop(link_id), -1)
+                    dirty_nodes.update(n for n, _ in pools[link_id])
                     changed.add(link_id)
             previous_dynamic = {}
             if self.spec.handover_policy == 'quality_first' and t not in self.fault_boundaries:
                 previous_dynamic = {k:states.pop(k) for k in list(states)
                                     if latest[k]['kind'] in {'sgl','cross_layer'}}
-            retained_sgl = [latest[k] for k in states if latest[k]['kind'] == 'sgl']
+            elif self.direct_mission_peers:
+                # A newly acquirable direct link can take a head previously used for
+                # backup. Preserve established direct links and unrelated terminals.
+                contested = {(node, self._terminal_pool(node, edge["kind"]))
+                             for key in changed if (edge := eligible.get(key)) and preferred_access(edge)
+                             and key not in states and edge.get("capture", True)
+                             for node in (edge["endpoint_a"], edge["endpoint_b"])}
+                if contested:
+                    affected = set().union(*(assigned.get(pool, ()) for pool in contested))
+                    previous_dynamic = {k: states.pop(k) for k in affected
+                                        if not preferred_access(latest[k]) and latest[k]["kind"] in {"sgl", "cross_layer"}}
+            for key, state in previous_dynamic.items():
+                reserve(key, state, -1)
+                dirty_nodes.update(n for n, _ in pools[key])
+            # A retained assignment cannot be displaced by a change elsewhere.
+            # A released physical device can serve several pools on the same node.
+            if retain_until_event:
+                candidates = changed.union(*(incident.get(n, ()) for n in dirty_nodes))
+            else:
+                candidates = eligible.keys()
+            available = [eligible[k] for k in candidates if k in eligible and k not in states
+                         and all(used[p] < getattr(self.nodes[p[0]], p[1] + "_terminals") for p in pools[k])]
+            for edge in available:
+                if edge["time_s"] <= weight_time:
+                    edge["distance_km"] = self.distance(edge, weight_time)
+            ground = [e for e in available if e["kind"] == "sgl" and (e.get("capture", True) or e["link_id"] in previous_dynamic)]
+            retained_sgl = (latest[k] for k in states if latest[k]['kind'] == 'sgl') if ground else ()
             selected_sgl = select_ground_links(
-                self, [e for k,e in eligible.items() if e['kind'] == 'sgl' and k not in states
-                       and (e.get('capture', True) or k in previous_dynamic)],
-                t, retained=retained_sgl)
-            used = {}
-            busy = set()
-            for link_id in states:
-                edge = latest[link_id]
-                busy.update(self._device_keys(edge, states[link_id].get("terminal_pair", ())))
-                for node in (edge["endpoint_a"], edge["endpoint_b"]):
-                    pool = self._terminal_pool(node, edge["kind"])
-                    used[node, pool] = used.get((node, pool), 0) + 1
-
-            for edge in sorted(eligible.values(), key=lambda edge: connection_priority(self, edge, t)):
+                self, ground, t, retained=retained_sgl)
+            for edge in sorted(available, key=lambda edge: connection_priority(self, edge, t)):
                 link_id = edge["link_id"]
                 if link_id in states:
                     continue
                 if edge['kind'] == 'sgl' and link_id not in selected_sgl:
                     continue
-                endpoints = [(n, self._terminal_pool(n, edge["kind"])) for n in (edge["endpoint_a"], edge["endpoint_b"])]
+                endpoints = pools[link_id]
                 if any(
                     used.get((n, pool), 0)
                     >= getattr(self.nodes[n], pool + "_terminals")
@@ -515,7 +653,6 @@ class NetworkState:
                                               if not busy.intersection(self._device_keys(edge, p))), None)
                     if selected_pair is None:
                         continue
-                    busy.update(self._device_keys(edge, selected_pair))
                 profile = self.spec.link_profiles[edge.get("profile_id", edge["kind"])]
                 capture_start = t
                 if shared_drives is not None and selected_pair and old is None and edge["kind"] != "sgl":
@@ -529,6 +666,7 @@ class NetworkState:
                     "ready_s": capture_start + profile.setup_time_s,
                     **({"terminal_pair": selected_pair} if selected_pair else {}),
                 }
+                reserve(link_id, states[link_id], 1)
                 if old is None:
                     changed.add(link_id)
                     if t < capture_start < self.end_s:
@@ -537,7 +675,6 @@ class NetworkState:
                         heapq.heappush(queue, (states[link_id]['ready_s'], 1, link_id, None))
                 for n, pool in endpoints:
                     key = n, pool
-                    used[key] = used.get(key, 0) + 1
                     if used[key] > getattr(self.nodes[n], pool + "_terminals"):
                         raise RuntimeError("terminal over-allocation")
                     name = n + ":" + pool
@@ -549,12 +686,19 @@ class NetworkState:
                     if key not in busy and callable(command):
                         shared_drives[key] = command(t)
             changed.update(k for k in previous_dynamic if k not in states)
+            # Under retain-valid, the greedy optical sweep exhausts every free
+            # compatible pair. Re-ranking cannot free a head. Ground matching
+            # can veto a free pair, so keep sampling whenever that is possible.
+            retain_until_event = self.spec.handover_policy == "retain_valid" and not any(
+                edge["link_id"] not in states and edge.get("capture", True)
+                and all(used.get((node, "sgl"), 0) < self.nodes[node].sgl_terminals
+                        for node in (edge["endpoint_a"], edge["endpoint_b"]))
+                for edge in ground)
             for link_id in changed:
-                attr = {
-                    **latest[link_id],
-                    **self._geometry_attributes(self.edge_by_id[link_id], t),
-                    "reason": latest[link_id]["reason"],
-                }
+                attr = dict(latest[link_id])
+                if link_id not in waiting_links:
+                    attr.update(self._geometry_attributes(self.edge_by_id[link_id], t))
+                    attr["reason"] = latest[link_id]["reason"]
                 state = states.get(link_id)
                 capture = attr.pop("capture", None)
                 attr.pop("track", None)
@@ -596,7 +740,19 @@ class NetworkState:
                     history[-1] = record
                 else:
                     history.append(record)
+        budgets_start = perf_counter()
         for link_id, history in self.link_frames.items():
+            if link_id in waiting_links:
+                if link_id not in granted:
+                    # Same eligibility and no reservation in either execution:
+                    # every DOWN reason and all budgets are already known.
+                    self.link_frames[link_id] = old_frames[link_id]
+                    continue
+                for row in history:
+                    if row["time_s"] >= compile_start:
+                        reason = row["reason"]
+                        row.update(self._geometry_attributes(self.edge_by_id[link_id], row["time_s"]))
+                        row["reason"] = reason
             if self.pointing is not None and self.spec.dynamic_islsim_pointing_loss:
                 edge = self.edge_by_id[link_id]
                 history = self._pointing_budget_history(edge, history, compile_start, session_drives.get(link_id, {}))
@@ -622,6 +778,15 @@ class NetworkState:
         }
         ordered = sorted(all_times)
         self.frames = [{"time_s": a, "end_s": b} for a, b in itertools.pairwise(ordered)]
+        self.compile_timing_s = dict(pat=pat_seconds, eligibility=allocation_start-started-pat_seconds,
+                                     terminal_allocation=budgets_start-allocation_start,
+                                     link_history=perf_counter()-budgets_start)
+        self.reused_eligibility_count = reused_eligibility
+
+    def _capacity_changes(self, edge, profile, start):
+        schedules = (profile, *(directional_profile(self.nodes, self.spec.link_profiles, edge, source)
+                                for source in (edge['endpoint_a'], edge['endpoint_b'])))
+        return {t for p in schedules for t, _ in p.capacity_schedule if start < t < self.end_s}
 
     def _pointing_budget_history(self, edge, history, compile_start, session_drives):
         """Attach sampled per-direction ISLSim budgets after terminal allocation."""
@@ -649,6 +814,11 @@ class NetworkState:
                     edge, pair, session_drives.get(key, (None, None))
                 )
             evaluate = evaluations[key]
+            if getattr(self, "live_budget_lookup", False) and hasattr(evaluate, "residuals"):
+                # No time-varying drive error. Keep the selected heads' residuals
+                # with the contact and evaluate distance-dependent supply on read.
+                result.append({**row, "constant_residuals": evaluate.residuals})
+                continue
             previous = None
             for at in (start, *times[bisect.bisect_right(times, start):bisect.bisect_left(times, stop)]):
                 residuals = evaluate(at)
@@ -674,6 +844,19 @@ class NetworkState:
     @staticmethod
     def _device_keys(edge, pair):
         return [(edge[key], dev) for key, dev in zip(("endpoint_a", "endpoint_b"), pair) if dev is not None]
+
+    def known_fault_links(self, spec):
+        missing = {f["target_id"] for f in spec.faults if f["target_type"] == "link"} - self.candidate_edge_ids
+        if not missing or spec.ground_peer_ids is None:
+            return not missing
+        # A scheduled outage of a configured but never visible RF pair is valid.
+        for station in self.ground_positions:
+            for peer in spec.ground_peer_ids:
+                a, b = sorted((station, peer))
+                missing.discard(f"sgl:{a}:{b}")
+            if not missing:
+                return True
+        return False
 
     def _uses_pointing(self, edge):
         return self.pointing and (edge["endpoint_a"] in self.pointing.platforms or edge["endpoint_b"] in self.pointing.platforms)
@@ -764,6 +947,7 @@ class NetworkState:
             record = history[i]
             if not include_inactive and record["state"] == "DOWN":
                 continue
+            record = self._read_budget_row(edge, record, time_s)
             attributes = self._geometry_attributes(edge, time_s)
             links.append(
                 {
@@ -826,10 +1010,29 @@ class NetworkState:
             index = bisect.bisect_right(times, time_s) - 1
             if index >= 0:
                 row = self.link_frames[link_id][index]
+                if source in row.get("constant_residuals", {}):
+                    budget = self._residual_budget(edge, row["constant_residuals"][source], time_s)
+                    return self._limit_directional_budget(edge, source, target, budget)
                 budget = row.get('pointing_budgets', {}).get(source)
                 if budget is not None:
                     return self._limit_directional_budget(edge, source, target, dict(budget))
         return self._nominal_directional_attributes(edge, source, target, time_s)
+
+    def _residual_budget(self, edge, residual, time_s):
+        profile = self.spec.link_profiles[edge.get("profile_id", edge["kind"])]
+        error = max(profile.islsim_config["channel"]["pointing_error_rad"], residual * 1e-6)
+        budget = self._budget_attributes(profile, self.distance(edge, time_s), time_s, pointing_error_rad=error)
+        return {**budget, "pointing_error_rad": error, "terminal_residual_urad": residual}
+
+    def _read_budget_row(self, edge, row, time_s):
+        if "constant_residuals" not in row:
+            return row
+        value = dict(row)
+        residuals = value.pop("constant_residuals")
+        if residuals:
+            value["pointing_budgets"] = {node: self._residual_budget(edge, error, time_s)
+                                         for node, error in residuals.items()}
+        return value
 
     def _nominal_directional_attributes(self, edge, source, target, time_s):
         """Candidate capacity before a transmit head has been allocated."""
@@ -894,7 +1097,7 @@ class NetworkState:
         i = bisect.bisect_right(self.link_times[link_id], time_s) - 1
         if i < 0:
             raise NetworkUnavailable("link_time_uncovered")
-        record = self.link_frames[link_id][i]
+        record = self._read_budget_row(edge, self.link_frames[link_id][i], time_s)
         result = {**record, **self._geometry_attributes(edge, time_s)}
         if result['reason'] is None:
             result['reason'] = record.get('reason')
@@ -1025,13 +1228,13 @@ class NetworkState:
         from astermind.engine.policies.routing import select_route
         return select_route(self, source, target, time_s, policy, kinds=kinds, avoid_nodes=avoid_nodes)
 
-    def path_route_snapshot(self, time_s):
+    def path_route_snapshot(self, time_s, *, routing_only=False):
         """Share one physical snapshot between Comm resources and path queries."""
         from astermind.engine.state.route_cache import PathRouteCache
         cache = getattr(self, '_path_route_cache', None)
         if cache is None:
             cache = self._path_route_cache = PathRouteCache()
-        cache.synchronize(self, time_s)
+        cache.synchronize(self, time_s, routing_only=routing_only)
         return cache
 
     def path_route_cache_info(self):
@@ -1063,6 +1266,23 @@ class NetworkState:
         from astermind.engine.policies.routing import route_transfer
 
         return route_transfer(self, source, target, time_s, payload_bytes, policy, commit=commit, allow_wait=allow_wait, kinds=kinds, avoid_nodes=avoid_nodes, recompute=recompute)
+
+    def first_departure(self, source, ready):
+        """Earliest physical opportunity on any first hop, before contention."""
+        first = self.end_s
+        for _, link in self._routing_adjacency(None).get(source, ()):
+            rows = self.link_frames[link]
+            index = max(0, bisect.bisect_right(self.link_times[link], ready) - 1)
+            for i in range(index, len(rows)):
+                row = rows[i]
+                if row["time_s"] >= first:
+                    break
+                if row["state"] == "UP" and row["end_s"] > ready:
+                    first = min(first, max(ready, row["time_s"]))
+                    break
+            if first == ready:
+                break
+        return first
 
     def _routing_adjacency(self, kinds):
         """Cache only structural neighbors; every edge cost is evaluated live."""
@@ -1096,6 +1316,13 @@ class NetworkState:
         return (cache if cache is not None else PersistentRouteCache()).info()
 
     def route_node_allowed(self, node, source, target):
+        if self.spec.relay_access_pairs is not None:
+            if node in (source, target):
+                return True
+            kind = (self.nodes[node].platform or {}).get("kind")
+            if kind == "remote_sensing" and not self.has_mission_backbone and self.spec.direct_imaging_compute_pairs:
+                return (self.nodes[source].platform or {}).get("kind") == "compute" and self.nodes[target].role == "ground"
+            return kind == "communication"
         return self.nodes[node].role != "ground" or node == target
 
 

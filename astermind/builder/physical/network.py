@@ -40,92 +40,12 @@ def run_network_experiment(
             "completed experiment output already exists; choose a new output directory"
         )
     report = progress or (lambda stage: None)
-    report("Materializing physical nodes")
-    from astermind.builder.physical.network_inputs import materialize_network_input, snapshot_network_input
-
-    source_input = snapshot_network_input(manifest, base_dir, bind_islsim=True)
-    manifest = materialize_network_input(source_input, base_dir)
-    unknown = set(manifest) - {
-        "schema_version",
-        "time",
-        "elements",
-        "network",
-        "ground_ingresses",
-        "route_probes",
-        "initialization_provenance",
-    }
-    if unknown or manifest.get("schema_version") != "orbitserve.network_experiment.v1":
-        raise ValueError(f"invalid network experiment schema/fields: {sorted(unknown)}")
-    time = manifest["time"]
-    duration, step = float(time["duration_s"]), float(time["step_s"])
-    if not all(math.isfinite(x) and x > 0 for x in (duration, step)):
-        raise ValueError("duration_s and step_s must be positive finite values")
-    count = round(duration / step)
-    if count < 1 or not math.isclose(count * step, duration, abs_tol=1e-9):
-        raise ValueError("duration_s must be an integer multiple of step_s")
-    times = tuple(i * step for i in range(count + 1))
-    spec = NetworkSpec.from_value(manifest["network"])
-    edges = candidate_links(spec)
-    elements = manifest["elements"]
-    if isinstance(elements, str):
-        elements = Path(base_dir) / elements
-    gateways = tuple(manifest["ground_ingresses"])
+    network, manifest, source_input, formation_checks, workers, available, timings, file_hashes = _prepare_network(
+        manifest, output_dir, base_dir, _workers, report)
+    spec, trace, times = network.spec, network.trace, network.environment_times
+    count = len(times) - 1
     output_root = Path(output_dir)
-    output_root.mkdir(parents=True, exist_ok=True)
-    (output_root / "materialized_input.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    report('Compute formation clearance preflight')
-    from astermind.builder.physical.formation_validation import validate_formation_input
-    start = perf_counter()
-    formation_checks = validate_formation_input(manifest, times)
-    formation_check_s = perf_counter() - start
-    trace_dir = Path(output_dir) / "orbit_trace"
-    available = (
-        len(os.sched_getaffinity(0))
-        if hasattr(os, "sched_getaffinity")
-        else (os.cpu_count() or 1)
-    )
-    budget = max(1, available - 1)
-    # The backend owns resource allocation. The private override is used only
-    # by serial/parallel equivalence tests, never read from an input manifest.
-    workers = budget if _workers is None else min(_workers, budget)
-    if type(workers) is not int or workers < 1:
-        raise ValueError("invalid internal worker count")
-    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ[key] = "1"
-    timings = {'formation_preflight_s': formation_check_s}
-    file_hashes = {}
-    trace_bundle = []
-    generate_orbit_trace(
-        trace_dir,
-        elements=elements,
-        simulation_epoch_utc=time["epoch_utc"],
-        sample_times_s=times,
-        ground_ingresses=gateways,
-        isl_pairs=[
-            (edge["endpoint_a"], edge["endpoint_b"])
-            for edge in edges
-            if edge["kind"] != "sgl"
-        ],
-        workers=workers,
-        progress=report,
-        _timings=timings,
-        _bundle_sink=trace_bundle,
-        _compact=True,
-        _file_hashes=file_hashes,
-    )
-    trace = trace_bundle.pop()
-    start = perf_counter()
-    network = NetworkState(trace, spec, gateways, _defer_compile=True)
-    if not network.sun_positions:
-        # Sun geometry is physical scene metadata even when no link profile
-        # enables exclusion. It is inexpensive compared with per-link budgets.
-        network.sun_positions = [(float(row['time_s']), tuple(row['position_itrs_km']))
-                                 for row in sun_positions_from_trace(trace)]
-        network.sun_times = tuple(t for t, _ in network.sun_positions)
-    timings['network_setup_s'] = perf_counter() - start
+    edges = network.candidate_edge_ids
     report("Persisting complete backend-independent physical attributes")
     report(f"Visibility screening: {len(edges)} structural pairs -> {len(network.edges)} horizon candidates")
     network.save_physical_state(output_root / 'physical_state.sqlite', workers=workers, progress=report)
@@ -196,7 +116,7 @@ def run_network_experiment(
             "execution": {
                 "workers": workers,
                 "cpu_count": available,
-                "reserved_cores": 1 if available > 1 else 0,
+                "reserved_cores": 0,
             },
             "between_samples": "sample_hold",
             "link_window_boundaries": "sample_boundaries",
@@ -256,6 +176,129 @@ def run_network_experiment(
         else:
             result['snapshots'] = frame_index[:-1]
     return result
+
+
+def prepare_mission_network(manifest, output_dir, *, orbit_work=None, _frozen=False):
+    """Compile the offline timeline for immediate simulation in this process."""
+    network, concrete, _, _, _, _, timings, _ = _prepare_network(
+        manifest, output_dir, ".", 1, lambda stage: None, window_only=True, orbit_work=orbit_work, frozen=_frozen)
+    network.mission_input = concrete
+    started = perf_counter()
+    network.live_budget_lookup = True
+    network._set_attribute_boundaries(in_memory=True)
+    timings["attribute_boundaries_s"] = perf_counter() - started
+    started = perf_counter()
+    probes = orbit_work.pointing(network) if orbit_work is not None else None
+    timings["parallel_pointing_s"] = perf_counter() - started
+    if orbit_work is not None:
+        timings.update(orbit_work.pointing_counts)
+    started = perf_counter()
+    network._compile(offline_pointing=probes)
+    network.frame_times = [frame["time_s"] for frame in network.frames]
+    network._compile_pending = False
+    timings["allocation_overhead_s"] = perf_counter() - started - sum(network.compile_timing_s.values())
+    timings.update({k + "_s": v for k, v in network.compile_timing_s.items()})
+    started = perf_counter()
+    keepouts = {r["name"]: r.get("keepout_m", 0.) for r in concrete.get("initialization_provenance", ())}
+    validate_network(network, _validation_snapshots(network, network.environment_times), keepouts)
+    timings["validation_s"] = perf_counter() - started
+    return network, timings
+
+
+def _prepare_network(manifest, output_dir, base_dir, _workers, report, *, window_only=False, orbit_work=None, frozen=False):
+    materialize_start = perf_counter()
+    report("Materializing physical nodes")
+    from astermind.builder.physical.network_inputs import materialize_network_snapshot, snapshot_network_input
+
+    source_input = manifest if frozen else snapshot_network_input(manifest, base_dir, bind_islsim=True)
+    manifest = materialize_network_snapshot(source_input, base_dir)
+    unknown = set(manifest) - {
+        "schema_version",
+        "time",
+        "elements",
+        "network",
+        "ground_ingresses",
+        "route_probes",
+        "initialization_provenance",
+    }
+    if unknown or manifest.get("schema_version") != "orbitserve.network_experiment.v1":
+        raise ValueError(f"invalid network experiment schema/fields: {sorted(unknown)}")
+    time = manifest["time"]
+    duration, step = float(time["duration_s"]), float(time["step_s"])
+    if not all(math.isfinite(x) and x > 0 for x in (duration, step)):
+        raise ValueError("duration_s and step_s must be positive finite values")
+    count = round(duration / step)
+    if count < 1 or not math.isclose(count * step, duration, abs_tol=1e-9):
+        raise ValueError("duration_s must be an integer multiple of step_s")
+    times = tuple(i * step for i in range(count + 1))
+    spec = NetworkSpec.from_value(manifest["network"])
+    edges = candidate_links(spec, ground_windows=())
+    elements = manifest["elements"]
+    if isinstance(elements, str):
+        elements = Path(base_dir) / elements
+    gateways = tuple(manifest["ground_ingresses"])
+    output_root = Path(output_dir)
+    output_root.mkdir(parents=True, exist_ok=True)
+    if not window_only:
+        (output_root / "materialized_input.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    report('Compute formation clearance preflight')
+    from astermind.builder.physical.formation_validation import validate_formation_input
+    start = perf_counter()
+    materialize_s = start - materialize_start
+    formation_checks = validate_formation_input(manifest, times)
+    formation_check_s = perf_counter() - start
+    trace_dir = None if window_only else Path(output_dir) / "orbit_trace"
+    available = (
+        len(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else (os.cpu_count() or 1)
+    )
+    # The backend owns resource allocation. The private override is used only
+    # by serial/parallel equivalence tests, never read from an input manifest.
+    workers = available if _workers is None else min(_workers, available)
+    if type(workers) is not int or workers < 1:
+        raise ValueError("invalid internal worker count")
+    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ[key] = "1"
+    timings = {'materialize_input_s': materialize_s, 'formation_preflight_s': formation_check_s}
+    file_hashes = {}
+    if orbit_work is not None:
+        pairs = [(e["endpoint_a"], e["endpoint_b"]) for e in edges if e["kind"] != "sgl"]
+        trace = orbit_work.trace(elements, time["epoch_utc"], times, gateways, pairs, timings)
+    else:
+        trace_bundle = []
+        generate_orbit_trace(
+            trace_dir,
+            elements=elements,
+            simulation_epoch_utc=time["epoch_utc"],
+            sample_times_s=times,
+            ground_ingresses=gateways,
+            isl_pairs=[
+                (edge["endpoint_a"], edge["endpoint_b"])
+                for edge in edges
+                if edge["kind"] != "sgl"
+            ],
+            workers=workers,
+            progress=report,
+            _timings=timings,
+            _bundle_sink=trace_bundle,
+            _compact=True,
+            _file_hashes=file_hashes,
+            _window_only=window_only,
+        )
+        trace = trace_bundle.pop()
+    start = perf_counter()
+    network = NetworkState(trace, spec, gateways, orbit_work.sun_positions if orbit_work is not None else (),
+                           _defer_compile=True)
+    if not network.sun_positions:
+        # Sun geometry is physical scene metadata even when no link profile
+        # enables exclusion. It is inexpensive compared with per-link budgets.
+        network.sun_positions = [(float(row['time_s']), tuple(row['position_itrs_km']))
+                                 for row in sun_positions_from_trace(trace)]
+        network.sun_times = tuple(t for t, _ in network.sun_positions)
+    timings['network_setup_s'] = perf_counter() - start
+    return network, manifest, source_input, formation_checks, workers, available, timings, file_hashes
 
 
 def _validation_snapshots(network, times):

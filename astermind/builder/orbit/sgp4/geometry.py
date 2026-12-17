@@ -612,6 +612,96 @@ def satellite_line_of_sight(first, second, margin_km=0.0):
     return _ellipsoid_segment_clearance(first, second, margin_km)[0] > 0.0
 
 
+def sampled_ground_windows(earth, times, stations):
+    """Find sample-held contacts with a conservative spatial search and exact WGS84 elevation."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    sites = _prepare_ground_ingresses(stations)
+    if not sites:
+        return ()
+    ids = [s.satellite_id for s in earth.samples if s.time_s == times[0]]
+    positions = np.asarray([s.position_itrs_km for s in earth.samples]).reshape(len(times), len(ids), 3)
+    origins, normals = map(np.asarray, zip(*(_ground_position_and_up(s) for s in sites)))
+    masks = np.array([s.min_elevation_deg for s in sites])
+    vertical = np.einsum("ij,ij->i", origins, normals)
+    tangent = np.linalg.norm(origins - vertical[:, None] * normals, axis=1)
+    # A visible unit ray u satisfies origin.u >= b, including ellipsoid tilt
+    # and the rounding tolerance of the scalar visibility predicate.
+    b = vertical * np.sin(np.radians(np.maximum(-90., masks - 1e-9))) - tangent
+    origin2 = np.einsum("ij,ij->i", origins, origins)
+    windows = []
+    last = {}
+    for i, frame in enumerate(positions):
+        outer2 = np.einsum("ij,ij->i", frame, frame).max()
+        radius = -b + np.sqrt(np.maximum(0., b*b + outer2 - origin2))
+        hits = cKDTree(frame).query_ball_point(origins, np.maximum(radius, 0.) + 1e-6)
+        for station, near in enumerate(hits):
+            for j in near:
+                elevation, distance = _elevation_and_range(origins[station], normals[station], frame[j])
+                if _q(elevation - masks[station]) < 0:
+                    continue
+                key = station, j
+                start, row = last.get(key, (-2, None))
+                if start != i-1:
+                    if i == len(times)-1:
+                        continue
+                    row = dict(ingress_id=sites[station].ingress_id, satellite_id=ids[j],
+                               geometry_model=SGP4_SGL_GEOMETRY_MODEL, start_s=times[i])
+                    windows.append(row)
+                last[key] = i, row
+                row["end_s"] = times[min(i+1, len(times)-1)]
+                for name, unit, value in (("elevation","deg",elevation), ("slant_range","km",distance),
+                                          ("propagation_delay","s",distance/C_LIGHT_KM_PER_S)):
+                    lo, hi, value = f"{name}_min_{unit}", f"{name}_max_{unit}", _q(value)
+                    row[lo] = min(row.get(lo, value), value)
+                    row[hi] = max(row.get(hi, value), value)
+    return tuple(sorted(windows, key=lambda row: (row["ingress_id"], row["satellite_id"], row["start_s"])))
+
+
+def sampled_isl_windows(earth, times, pairs):
+    """Sample-held WGS84 windows without allocating a diagnostic object per pair and tick."""
+    import numpy as np
+
+    ids = sorted({s.satellite_id for s in earth.samples})
+    pairs = _prepare_isl_pairs(pairs, set(ids))
+    if not pairs:
+        return ()
+    index = {node: i for i, node in enumerate(ids)}
+    frame = {t: i for i, t in enumerate(times)}
+    positions = np.empty((len(times), len(ids), 3))
+    for sample in earth.samples:
+        positions[frame[sample.time_s], index[sample.satellite_id]] = sample.position_itrs_km
+    axis = WGS84_SEMI_MAJOR_AXIS_KM, WGS84_SEMI_MAJOR_AXIS_KM, WGS84_SEMI_MINOR_AXIS_KM
+    scaled = positions / axis
+    rows = []
+    for offset in range(0, len(pairs), 256):
+        chunk = pairs[offset:offset+256]
+        left, right = zip(*((index[a], index[b]) for a, b in chunk))
+        origin = scaled[:, left]
+        delta = scaled[:, right] - origin
+        norm2 = np.sum(delta * delta, axis=-1)
+        fraction = np.divide(-np.sum(origin * delta, axis=-1), norm2,
+                             out=np.zeros_like(norm2), where=norm2 > 0).clip(0., 1.)
+        clearance = (np.linalg.norm(origin + fraction[..., None] * delta, axis=-1) - 1.) * min(axis)
+        distance = np.linalg.norm(positions[:, right] - positions[:, left], axis=-1)
+        visible = clearance > 0
+        for j, (a, b) in enumerate(chunk):
+            mask = visible[:, j]
+            bounds = [0, *(np.flatnonzero(mask[1:] != mask[:-1]) + 1), len(times)]
+            for start, stop in zip(bounds, bounds[1:]):
+                if not mask[start] or start == len(times) - 1:
+                    continue
+                span = slice(start, stop)
+                near, far = distance[span, j].min(), distance[span, j].max()
+                rows.append(dict(endpoint_a=a, endpoint_b=b, start_s=_q(times[start]),
+                    end_s=_q(times[min(stop, len(times)-1)]), geometry_model=SGP4_ISL_GEOMETRY_MODEL,
+                    propagation_delay_min_s=_q(near / C_LIGHT_KM_PER_S), propagation_delay_max_s=_q(far / C_LIGHT_KM_PER_S),
+                    distance_min_km=_q(near), distance_max_km=_q(far),
+                    earth_clearance_min_km=_q(clearance[span, j].min()), earth_clearance_max_km=_q(clearance[span, j].max())))
+    return tuple(rows)
+
+
 def _ellipsoid_segment_clearance(
     first: tuple[float, float, float],
     second: tuple[float, float, float],

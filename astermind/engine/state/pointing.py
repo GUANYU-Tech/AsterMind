@@ -191,7 +191,8 @@ def earth_rotations(epoch, seconds):
 
 
 class PointingModel:
-    def __init__(self, trace, platforms, ground, *, sample_hold=False, grid_nodes=(), single_peer_nodes=()):
+    def __init__(self, trace, platforms, ground, *, sample_hold=False, grid_nodes=(), single_peer_nodes=(),
+                 dedicated_grid=False):
         self.sample_hold = sample_hold
         self.single_peer_nodes = frozenset(single_peer_nodes)
         self.platforms = {p.id: p for p in map(read_platform, platforms)}
@@ -199,13 +200,13 @@ class PointingModel:
         for node, platform in self.platforms.items():
             lasers = [d for d in platform.devices if isinstance(d, LaserTerminal)]
             roles = {d.id: d.grid_port for d in lasers if d.grid_port}
-            if not roles and node in grid_nodes:
+            if not dedicated_grid and not roles and node in grid_nodes:
                 # Older four-face Grid assemblies identify their ports by mounting axis.
                 axes = {(1,0,0): "forward", (-1,0,0): "aft", (0,1,0): "right", (0,-1,0): "left"}
                 legacy = {d.id: axes[d.mount.axis] for d in lasers if d.mount.axis in axes}
                 if len(legacy) == len(set(legacy.values())) == 4:
                     roles = legacy
-            if roles:
+            if roles or (dedicated_grid and node in grid_nodes):
                 self.grid_ports[node] = roles
         self.shared_drives = {(n,d.id): d for n,p in self.platforms.items() for d in p.devices
                               if isinstance(d,LaserTerminal) and d.gimbal and n not in self.single_peer_nodes
@@ -248,17 +249,40 @@ class PointingModel:
             rotation = Rotation.from_matrix(matrices)
             self.relative[node] = rotation[0] if len(rotation) == 1 else Slerp(self.times, rotation)
             self.initial_basis[node] = self.earth(self.start).as_matrix().T @ self.orbit_basis(node, self.start)
-        # Per-model caches avoid retaining previous scenes in a long-running server.
+        self._install_caches(orbit_times)
+
+    def worker_state(self, nodes):
+        # SciPy splines and rotations are immutable. Send only the endpoints
+        # in this worker's edge partition and recreate its local lookup caches.
+        state = {key: getattr(self, key) for key in ("sample_hold", "start", "end", "times", "step", "earth")}
+        for key in ("platforms", "grid_ports", "orbits", "relative", "initial_basis", "ground",
+                    "command_times", "attitude_versions"):
+            state[key] = {k: v for k, v in getattr(self, key).items() if k in nodes}
+        state["shared_drives"] = {k: v for k, v in self.shared_drives.items() if k[0] in nodes}
+        state["single_peer_nodes"] = self.single_peer_nodes.intersection(nodes)
+        return state
+
+    def fork(self):
+        """Share ephemerides, isolate attitude commands and node-versioned caches."""
+        from copy import copy
+        model = copy(self)
+        for name in ("platforms", "relative", "command_times", "attitude_versions"):
+            setattr(model, name, getattr(self, name).copy())
+        model._install_caches(self.earth.times)
+        return model
+
+    def _install_caches(self, orbit_times):
+        self.replay_cache = {}
         @lru_cache(maxsize=2048)
         def pose(node, t, version):
             return self._pose(node, t)
         self.pose = lambda node, t: pose(node, t, self.attitude_versions.get(node, 0))
-        if sample_hold or any(isinstance(d, LaserTerminal) and d.gimbal for p in self.platforms.values()
+        if self.sample_hold or any(isinstance(d, LaserTerminal) and d.gimbal for p in self.platforms.values()
                               for d in p.devices):
-            self.sample_times = np.asarray(orbit_times) if sample_hold else np.minimum(self.times, self.end)
+            self.sample_times = np.asarray(orbit_times) if self.sample_hold else np.minimum(self.times, self.end)
             self.sampled_ports = self._attitude_cache(self._sampled_ports, (0,))
             self.gimbal_history = self._attitude_cache(self._gimbal_history, (0, 2))
-        if sample_hold:
+        if self.sample_hold:
             self.sampled_options = self._attitude_cache(self._sampled_options, (0, 1))
 
     def _attitude_cache(self, build, node_indices):
@@ -327,6 +351,28 @@ class PointingModel:
             basis = self.orbit_basis(node, t) @ rotation.as_matrix()
         return position, basis
 
+    def replay_states(self, node, times):
+        """Evaluate the same orbit and commanded attitude splines on the replay grid."""
+        t = np.asarray(times, dtype=float)
+        orbit = self.orbits[node]
+        pos = orbit(t)
+        lo, hi = np.maximum(self.start, t - .02), np.minimum(self.end, t + .02)
+        earth = self.earth(t)
+        vel = self.earth(hi).inv().apply(orbit(hi)) - self.earth(lo).inv().apply(orbit(lo))
+        z = -pos / np.linalg.norm(pos, axis=1)[:, None]
+        y = np.cross(z, earth.apply(vel))
+        y /= np.linalg.norm(y, axis=1)[:, None]
+        basis = np.stack((np.cross(y, z), y, z), axis=-1)
+        rotation = self.relative[node]
+        if self.platforms[node].attitude.mode == "sequence":
+            body = basis @ rotation(np.minimum(t, rotation.times[-1])).as_matrix()
+        elif isinstance(rotation, Slerp):
+            body = earth.as_matrix() @ self.initial_basis[node] @ rotation(t).as_matrix()
+        else:
+            body = basis @ rotation.as_matrix()
+        relative = Rotation.from_matrix(basis.transpose(0, 2, 1) @ body).as_quat()
+        return pos, body, relative
+
     def terminals(self, node, kind):
         if node not in self.platforms:
             return (None,)
@@ -334,7 +380,7 @@ class PointingModel:
 
     def port_matches(self, node, device, role):
         roles = self.grid_ports.get(node)
-        return not roles or not isinstance(device, LaserTerminal) or roles.get(device.id) == role
+        return roles is None or not isinstance(device, LaserTerminal) or roles.get(device.id) == role
 
     def _follows_grid_peer(self, node, device, role):
         return (isinstance(device, LaserTerminal) and device.gimbal is not None
@@ -416,7 +462,10 @@ class PointingModel:
                 fixed[nodes[i]] = float(fine_residual_urad(dev.fine_pointing, 0.))
         tracked = [i for i in tracked if nodes[i] not in fixed]
         if not tracked:
-            return lambda t: fixed
+            def constant(t):
+                return fixed
+            constant.residuals = fixed
+            return constant
         def evaluate(t):
             sample = self.sample_times[bisect_right(self.sample_times, t) - 1] if self.sample_hold else t
             rays_at = {}
@@ -493,14 +542,23 @@ class PointingModel:
         return self._ports_at(node, kind, self.sample_times)
 
     def _ports_at(self, node, kind, t):
+        pos, frames = self._body_frames(node, t)
+        return self._mounted_ports(node, kind, pos, frames)
+
+    def _mounted_ports(self, node, kind, pos, frames):
+        if frames is None:
+            return [(None, pos.reshape(-1, 3, 3), None)]
+        return [(dev, (pos + (frames @ dev.mount.position_m)*.001).reshape(-1, 3, 3),
+                 frames.reshape(-1, 3, 3, 3)) for dev in self.terminals(node, kind)]
+
+    def _body_frames(self, node, t):
         times = np.column_stack((t, np.maximum(self.start, t-.01), np.minimum(self.end, t+.01))).ravel()
         if node in self.ground:
-            p = np.broadcast_to(self.ground[node], (len(t), 3, 3))
-            return [(None, p, None)]
+            return np.broadcast_to(self.ground[node], (len(times), 3)), None
         orbit = self.orbits[node]
         pos = orbit(times)
         if node not in self.platforms:
-            return [(None, pos.reshape(-1, 3, 3), None)]
+            return pos, None
         rotation = self.relative[node]
         if self.platforms[node].attitude.mode == "free":
             frames = self.earth(times).as_matrix() @ self.initial_basis[node] @ rotation(times).as_matrix()
@@ -513,19 +571,19 @@ class PointingModel:
             relative = (rotation(np.minimum(times, rotation.times[-1])) if isinstance(rotation,Slerp)
                         else rotation)
             frames = np.stack((np.cross(y, z), y, z), axis=-1) @ relative.as_matrix()
-        return [(dev, (pos + (frames @ dev.mount.position_m)*.001).reshape(-1, 3, 3),
-                 frames.reshape(-1, 3, 3, 3)) for dev in self.terminals(node, kind)]
+        return pos, frames
 
     def _sampled_options(self, a, b, kind, role_a, role_b):
         """Evaluate pairs across a complete discrete timeline once, including body occultation."""
         return self._options_at(a, b, kind, role_a, role_b, self.sample_times, self.sampled_ports)
 
     def _options_at(self, a, b, kind, role_a, role_b, t, ports_for):
+        if not len(t):
+            return []
         ports = [[p for p in ports_for(n, kind) if self.port_matches(n, p[0], role)]
                  for n, role in ((a, role_a), (b, role_b))]
         dt = np.minimum(self.end, t+.01) - np.maximum(self.start, t-.01)
-        capture = [[] for _ in t]
-        track = [[] for _ in t]
+        capture, track, pairs = [], [], []
         missing = next((f"missing_{kind}:{n}" for n, ds in zip((a, b), ports) if not ds), None)
         reasons = np.full(len(t), missing, dtype=object)
         for p, q in product(*ports):
@@ -537,6 +595,17 @@ class PointingModel:
             acquire = valid.copy()
             for node, (dev, _, frames), sign, role in ((a,p,1,role_a), (b,q,-1,role_b)):
                 if dev is None:
+                    continue
+                gimbal = getattr(dev, "gimbal", None)
+                if (gimbal and gimbal.continuous_azimuth and gimbal.elevation_deg is None
+                        and all(math.isinf(rate) for rate in gimbal.rates)):
+                    direction = sign * np.einsum("tij,ti->tj", frames[:, 0], ray[:, 0])
+                    cap, failures = terminal_limits(dev, self.platforms[node].body_radius_m,
+                                                     direction, None, None, dt)
+                    for failure, mask in failures:
+                        reasons[valid & mask] = f"{failure}:{node}/{dev.id}"
+                        valid &= np.logical_not(mask)
+                    acquire &= cap
                     continue
                 rays = sign * np.einsum("tsij,tsi->tsj", frames, ray)
                 direction = rays[:, 0]
@@ -556,13 +625,21 @@ class PointingModel:
                     reasons[valid & mask] = f"{failure}:{node}/{dev.id}"
                     valid &= np.logical_not(mask)
                 acquire &= cap
-            pair = tuple(port[0].id if port[0] else None for port in (p,q))
-            for i in np.flatnonzero(valid):
-                track[i].append(pair)
-            for i in np.flatnonzero(valid & acquire):
-                capture[i].append(pair)
-        return [(tuple(c), tuple(k), None if c else "outside_capture_cone" if k else why)
-                for c,k,why in zip(capture,track,reasons)]
+            pairs.append(tuple(port[0].id if port[0] else None for port in (p,q)))
+            track.append(valid)
+            capture.append(valid & acquire)
+        # Contacts often have identical terminal options for hundreds of
+        # samples. Materialize the tuple once per run of equal masks.
+        changed = reasons[1:] != reasons[:-1]
+        for mask in (*capture, *track):
+            changed |= mask[1:] != mask[:-1]
+        result = []
+        for start, end in zip(np.r_[0, np.flatnonzero(changed) + 1],
+                              np.r_[np.flatnonzero(changed) + 1, len(t)]):
+            c = tuple(pair for pair, mask in zip(pairs, capture) if mask[start])
+            k = tuple(pair for pair, mask in zip(pairs, track) if mask[start])
+            result.extend([(c, k, None if c else "outside_capture_cone" if k else reasons[start])] * (end-start))
+        return result
 
     def _gimbal_history(self, node, device, peer, other):
         def port(n, ident):
@@ -590,6 +667,11 @@ class PointingModel:
         grid = times.tobytes() if port_cache is not None else None
         def ports(node, kind):
             if port_cache is None:
+                if hasattr(self, "sampled_ports") and len(times) > 1:
+                    indices = np.searchsorted(self.sample_times, times)
+                    if np.all(indices < len(self.sample_times)) and np.array_equal(self.sample_times[indices], times):
+                        return [(d, pos[indices], None if frames is None else frames[indices])
+                                for d, pos, frames in self.sampled_ports(node, kind)]
                 return self._ports_at(node, kind, times)
             key = node, kind, self.attitude_versions.get(node, 0), grid
             if key not in port_cache:
@@ -598,10 +680,12 @@ class PointingModel:
         return self._options_at(edge["endpoint_a"], edge["endpoint_b"], "rf" if edge["kind"] == "sgl" else "laser",
                                 *edge.get("grid_ports", (None, None)), times, ports)
 
-    def changes(self, edge, start, end):
+    def changes(self, edge, start, end, *, samples=None):
         """Bracket changes of each terminal pair and refine observed crossings to 1 µs."""
         times = self.probe_times(edge, start, end)
         probes = self.probe_options(edge, times)
+        if samples is not None:
+            samples.update(zip(times, probes))
         lo, previous = times[0], probes[0]
         bounds, tests = [], []
         for hi, current in zip(times[1:], probes[1:]):

@@ -241,6 +241,8 @@ class NetworkSpec:
     cell_topology: str = "ring"
     inter_cell_links: bool = False
     ground_roles: tuple[str, ...] = ("communication",)
+    ground_peer_ids: tuple[str, ...] | None = None
+    prefer_imaging_relay: bool = False
     explicit_pairs: tuple[tuple[str, str], ...] = ()
     ground_access_policy: str = "nearest_distance"
     communication_shells: tuple[dict, ...] = ()
@@ -267,6 +269,9 @@ class NetworkSpec:
     # Additional slot advance when crossing the last-to-first Walker plane seam.
     seam_slot_offset: int = 0
     dynamic_islsim_pointing_loss: bool = True
+    # None retains the automatic compute/communication pairing of older network inputs.
+    direct_imaging_compute_pairs: tuple[tuple[str, str], ...] = ()
+    relay_access_pairs: tuple[tuple[str, str], ...] | None = None
 
     def __post_init__(self) -> None:
         from astermind.engine.setup.faults import validate_random_faults
@@ -319,6 +324,20 @@ class NetworkSpec:
             for k, v in profile_values.items()
         }
         object.__setattr__(self, "nodes", nodes)
+        if self.relay_access_pairs is not None:
+            kinds = {n.node_id: (n.platform or {}).get("kind") for n in nodes}
+            pairs = tuple(tuple(pair) for pair in self.relay_access_pairs)
+            if any(len(pair) != 2 or kinds.get(pair[0]) not in {"remote_sensing", "compute"}
+                   or kinds.get(pair[1]) != "communication" for pair in pairs):
+                raise ValueError("relay_access_pairs must connect a mission satellite to a communication satellite")
+            object.__setattr__(self, "relay_access_pairs", pairs)
+        if self.direct_imaging_compute_pairs:
+            kinds = {n.node_id: (n.platform or {}).get("kind") for n in nodes}
+            pairs = tuple(tuple(pair) for pair in self.direct_imaging_compute_pairs)
+            if any(len(pair) != 2 or (kinds.get(pair[0]), kinds.get(pair[1])) != ("remote_sensing", "compute")
+                   for pair in pairs):
+                raise ValueError("direct_imaging_compute_pairs must connect an imaging satellite to a compute satellite")
+            object.__setattr__(self, "direct_imaging_compute_pairs", pairs)
         object.__setattr__(self, "link_profiles", profiles)
         owners = {node.node_id: node.cell_id for node in nodes if node.role == 'compute'}
         if not set(self.cell_link_overrides) <= set(owners.values()):
@@ -343,6 +362,11 @@ class NetworkSpec:
                     profiles[name].uplink_profile or profiles[name].downlink_profile):
                     raise ValueError('directional RF profiles must reference a nonrecursive link profile')
         object.__setattr__(self, "ground_roles", tuple(self.ground_roles))
+        if self.ground_peer_ids is not None:
+            peers = tuple(self.ground_peer_ids)
+            if len(set(peers)) != len(peers) or not set(peers) <= {n.node_id for n in nodes if n.role != "ground"}:
+                raise ValueError("ground_peer_ids must identify distinct satellites")
+            object.__setattr__(self, "ground_peer_ids", peers)
         object.__setattr__(
             self, "explicit_pairs", tuple(tuple(pair) for pair in self.explicit_pairs)
         )
@@ -392,6 +416,7 @@ class NetworkSpec:
             "wrap_slots",
             "inter_cell_links",
             "dynamic_islsim_pointing_loss",
+            "prefer_imaging_relay",
         ):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"{key} must be boolean")
@@ -447,6 +472,14 @@ class NetworkSpec:
 
     def to_dict(self) -> dict[str, Any]:
         result = to_jsonable(self)
+        if self.ground_peer_ids is None:
+            result.pop("ground_peer_ids", None)
+        if not self.prefer_imaging_relay:
+            result.pop("prefer_imaging_relay", None)
+        if not self.direct_imaging_compute_pairs:
+            result.pop("direct_imaging_compute_pairs", None)
+        if self.relay_access_pairs is None:
+            result.pop("relay_access_pairs", None)
         for node in result["nodes"]:
             if node["platform"] is None:
                 node.pop("platform")

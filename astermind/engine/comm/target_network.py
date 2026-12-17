@@ -17,6 +17,24 @@ class TargetNetworkFrames:
         self.host = network.host
         self.horizon = self.host.end
 
+        self._resources()
+
+    def _resources(self):
+        topology, net = self.network.topology, self.host.net
+        nodes = {}
+        pools = dict(net.pool_capacities)
+        for identity, device in topology.devices.items():
+            attrs = dict(device_kind=device.kind, capacity_gbps=device.capacity_gbps)
+            hierarchy = getattr(topology, 'intra_hierarchies', {}).get(device.satellite)
+            if hierarchy is not None:
+                attrs['intra_hierarchy'] = hierarchy
+            nodes[identity] = SimpleNamespace(satellite_id=device.satellite,
+                role='ground' if device.satellite in net.ground_owners else 'compute',
+                attributes=attrs)
+            if device.kind == 'terminal' and device.capacity_gbps is not None and not net.indexed_fast_routes:
+                pools[f'device:{identity}'] = device.capacity_gbps * 1e9
+        self.nodes, self.pools = nodes, pools
+
     def state_version(self):
         """Identity of the observed graph; faults replace it even at one tick.
 
@@ -28,29 +46,31 @@ class TargetNetworkFrames:
         return net.revision, id(net.edges), id(net.link_frames)
 
     def frame_at(self, time_s):
-        host, topology = self.host, self.network.topology
+        host = self.host
         if time_s != host.now:
             raise ValueError("Comm may only read the current physical state")
         net = host.net
+        self._resources()
         snapshot = net.path_route_snapshot(time_s)
-        nodes = {}
-        pools = dict(net.pool_capacities)
+        links = self.project(net.edges, time_s, snapshot)
+        return self._frame(time_s, snapshot.deadline, links)
+
+    def _frame(self, at, until, links):
+        deadline = Time(until) if isfinite(until) and until > at else None
+        return SimpleNamespace(start_time_s=at, valid_until_s=deadline,
+            can_wait_for_route=deadline is not None or self.horizon is not None
+                               or getattr(self.host, "controller", None) is not None,
+            revision=self.host.net.revision, node_states=self.nodes,
+            established_topology_graph=links, shared_capacity_pools_bps=self.pools)
+
+    def project(self, edges, at, snapshot=None):
+        net, topology, pools, host = self.host.net, self.network.topology, self.pools, self.host
         policy = getattr(host, "comm_policy", None)
         factors = {kind: scale for kind, scale in getattr(policy, "link_bandwidth_factors", {}).items()
                    if scale != 1.0}
-        for identity, device in topology.devices.items():
-            attrs = dict(device_kind=device.kind, capacity_gbps=device.capacity_gbps)
-            hierarchy = getattr(topology, 'intra_hierarchies', {}).get(device.satellite)
-            if hierarchy is not None:
-                attrs['intra_hierarchy'] = hierarchy
-            nodes[identity] = SimpleNamespace(satellite_id=device.satellite,
-                role='ground' if device.satellite in net.ground_owners else 'compute',
-                attributes=attrs)
-            if device.kind == 'terminal' and device.capacity_gbps is not None and not net.indexed_fast_routes:
-                pools[f'device:{identity}'] = device.capacity_gbps * 1e9
         established = []
-        for edge in net.edges:
-            state = snapshot.link_states[edge['link_id']]
+        for edge in edges:
+            state = snapshot.link_states[edge['link_id']] if snapshot is not None else net.link_at(edge['link_id'], at)
             if state['state'] != 'UP':
                 continue
             a, b = edge['endpoint_a'], edge['endpoint_b']
@@ -58,7 +78,8 @@ class TargetNetworkFrames:
                 metadata = net.metadata(edge, source, target)
                 if metadata is None or metadata.get('gate'):
                     continue
-                attrs = snapshot.directional_attributes[edge['link_id'], source, target]
+                attrs = (snapshot.directional_attributes[edge['link_id'], source, target] if snapshot is not None
+                         else net.directional_attributes(edge, source, target, at))
                 if attrs['bandwidth_bps'] <= 0:
                     continue
                 src, dst = topology.node_device[source], topology.node_device[target]
@@ -76,17 +97,18 @@ class TargetNetworkFrames:
                     shared_capacity_pools=tuple(dict.fromkeys(shared)),
                     attributes={**attrs, 'bidirectional': False,
                         'target_native_direction': (source, target)}))
-        # The shared snapshot already indexed real sample/contact/capacity
-        # boundaries. Do not scan every link's future history a second time.
-        deadline = (Time(snapshot.deadline)
-                    if isfinite(snapshot.deadline) and snapshot.deadline > host.now else None)
-        return SimpleNamespace(start_time_s=host.now,
-            valid_until_s=deadline,
-            can_wait_for_route=deadline is not None or self.horizon is not None
-                               or getattr(host, 'controller', None) is not None,
-            revision=net.revision,
-            node_states=nodes, established_topology_graph=tuple(established),
-            shared_capacity_pools_bps=pools)
+        return established
+
+    def transfer_routes(self, at, used):
+        # The offline timeline includes fractional PAT, fault and capacity boundaries.
+        from bisect import bisect_right
+        net = self.host.net
+        pos = bisect_right(net.environment_times, at)
+        until = net.environment_times[pos] if pos < len(net.environment_times) else net.end_s
+        routes = TargetRoutes(self.network, self._frame(at, until, ()))
+        routes.projector = self
+        routes.load_links(used)
+        return routes
 
     def routes(self, frame):
         return TargetRoutes(self.network, frame)
@@ -100,10 +122,27 @@ class TargetRoutes(FrameRoutes):
         super().__init__(frame)
         self.network = network
         self.routing_policy = network.host.spec.routing_policy
-        for edge in self.edges.values():
+        self.projector = None
+        self.loaded = set()
+        self._annotate(self.edges)
+
+    def _annotate(self, keys):
+        for key in keys:
+            edge = self.edges[key]
             edge['shared_pool_coefficients'] = {
                 pool: 1.0 for pool in edge['shared_pools'] if pool.startswith('device:')
             }
+
+    def load_links(self, link_ids):
+        if self.projector is None:
+            return
+        missing = sorted(set(link_ids) - self.loaded)
+        if missing:
+            net = self.network.host.net
+            links = self.projector.project((net.edge_by_id[k] for k in missing if k in net.edge_by_id),
+                                           self.frame.start_time_s)
+            self._annotate(self._add_links(links))
+            self.loaded.update(missing)
 
     def _select_route(self, source, target):
         a, b = self.network.resolve_pair(source, target)
@@ -120,6 +159,7 @@ class TargetRoutes(FrameRoutes):
         path = tuple(topology.physical_path(selected.nodes))
         if first_hop is not None and (len(path) < 2 or path[1] != first_hop):
             raise ValueError('first_hop would change the retained routing policy')
+        self.load_links(hop[0] for hop in selected.hops)
         keys = []
         for link_id, first, second in selected.hops:
             src = topology.node_device[first]

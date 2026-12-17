@@ -35,15 +35,29 @@ class Unavailable(ValueError):
 
 def forecast_leg(net, stage, source, destination, ready, size):
     try:
-        _, legs = net.transfer(source, destination, ready, size, "min_hops",
-                               commit=True, recompute=True)
+        direct = getattr(net, "direct_mission_peers", {}).get(tuple(sorted((source, destination))))
+        if direct and any(row["state"] == "UP" and row["end_s"] > ready for row in net.link_frames[direct]):
+            first = net.first_departure(source, ready)
+            leg = net._edge_transfer(direct, source, destination, first, size, allow_wait=False)
+            try:
+                if leg is not None and leg["start_s"] == first:
+                    net.reserve(leg)
+                    legs = (leg,)
+                else:
+                    _, legs = net.transfer(source, destination, first, size, "min_hops",
+                                           commit=True, recompute=True, allow_wait=False)
+            except NetworkUnavailable:
+                _, legs = net.transfer(source, destination, ready, size, "earliest_arrival",
+                                       commit=True, recompute=True)
+        else:
+            _, legs = net.transfer(source, destination, ready, size, "min_hops", commit=True, recompute=True)
     except NetworkUnavailable as exc:
         raise Unavailable("no_" + stage + "_window") from exc
     return dict(start_s=legs[0]["start_s"], end_s=legs[-1]["arrival_s"],
                 path=[source, *(leg["target_node_id"] for leg in legs)], bytes=size)
 
 
-def plan_photos(sim):
+def plan_photos(sim, *, max_exposures=1000):
     config = sim.config
     physical = sim.physical
     platforms = physical.pointing.platforms
@@ -176,7 +190,25 @@ def plan_photos(sim):
                         fixed_devices[task.id] = stages["processing"]["device"]
         remember(task)
 
-    for req in sorted(config.photo_requests, key=lambda r: (r.submitted_s, r.id)):
+    orders, expanded = {}, {}
+
+    def exposures():
+        reserved_ids = {t.id for t in (*config.observations, *config.photo_requests)}
+        for request in sorted(config.photo_requests, key=lambda r: (r.submitted_s, r.id)):
+            if request.geometry is None:
+                yield request, None
+                continue
+            from .photo_coverage import CoverageOrder
+            order = orders[request.id] = CoverageOrder(request, physical.pointing)
+            for frame in order.exposures(max_exposures):
+                if frame.id != request.id and frame.id in reserved_ids:
+                    raise ValueError(f"展开后的拍摄编号重复: {frame.id}")
+                yield frame, order
+
+    for req, order in exposures():
+        if len(expanded) >= max_exposures:
+            raise ValueError(f"拆分后每次仿真最多安排 {max_exposures} 张照片，请缩小范围或分批提交")
+        expanded[req.id] = req
         failures, blockers = Counter(), defaultdict(set)
         cameras = [(p, d) for p in platforms.values()
                    if req.imaging_candidates is None or p.id in req.imaging_candidates
@@ -200,6 +232,9 @@ def plan_photos(sim):
         else:
             fields = req.model_dump(include=set(PhotoCommand.model_fields))
             for at in candidate_times(first, last):
+                if at == 0:  # no command can already have arrived at the simulation epoch
+                    failures["uplink_late"] += 1
+                    continue
                 for platform, camera in cameras:
                     sat = platform.id
                     angles = req.yaw_pitch_roll_deg
@@ -240,7 +275,13 @@ def plan_photos(sim):
                             continue
                         key = (delivery, sat, camera.id, owner)
                         if best is None or key < best[0]:
-                            best = (key, command, stages, bookings, motion, booking)
+                            footprint = None
+                            if order is not None:
+                                footprint = order.candidate(command)
+                                if footprint is None or not footprint.covers(order.part):
+                                    failures["incomplete_camera_coverage"] += 1
+                                    continue
+                            best = (key, command, stages, bookings, motion, booking, footprint)
                 if best:
                     break
         if best is None:
@@ -251,7 +292,9 @@ def plan_photos(sim):
             decisions[req.id] = dict(status="rejected", reason=reason,
                                      constraints=dict(failures), blocking_tasks=sorted(blockers[reason]))
             continue
-        _, task, stages, reserved, motion, booking = best
+        _, task, stages, reserved, motion, booking, footprint = best
+        if order is not None:
+            order.remaining = order.remaining.difference(footprint)
         book_storage(task.satellite, booking)
         remember(task)
         allocated.append(task)
@@ -260,4 +303,4 @@ def plan_photos(sim):
             if identity in decisions:
                 decisions[identity]["attitude"] = attitude
         book_processing(stages)
-    return allocated, decisions, fixed_devices
+    return allocated, decisions, fixed_devices, expanded, orders

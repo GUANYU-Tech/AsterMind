@@ -230,6 +230,7 @@ def write_orbit_trace(
     warnings: Sequence[str] = (),
     _bundle_sink: list | None = None,
     _compact: bool = False,
+    _ordered_sgp4: bool = False,
     _file_hashes: dict | None = None,
 ) -> OrbitTraceManifest:
     """Write one canonical Orbit Trace directory and return its manifest."""
@@ -240,7 +241,8 @@ def write_orbit_trace(
     canonical_time = _prepare_time(time)
     catalog = _prepare_satellite_catalog(satellite_catalog)
     satellite_ids = {str(row["satellite_id"]) for row in catalog}
-    ephemeris = _prepare_ephemeris(ephemeris_samples, satellite_ids, canonical_time)
+    ephemeris = (_prepare_sgp4_rows if _ordered_sgp4 else _prepare_ephemeris)(
+        ephemeris_samples, satellite_ids, canonical_time)
     sgl = _prepare_sgl_windows(sgl_windows, satellite_ids, canonical_time)
     isl = _prepare_isl_windows(isl_windows, satellite_ids, canonical_time)
     sunlight = _prepare_sunlight_windows(sunlight_windows, satellite_ids, canonical_time)
@@ -263,6 +265,15 @@ def write_orbit_trace(
     trace_id = "orbit-" + (ephemeris_columns.identity(identity) if compact else
                           hashlib.sha256(_canonical_json_bytes(identity)).hexdigest())
 
+    if output_dir is None and _bundle_sink is not None:
+        # Same validated rows and content identity as a saved trace. A live
+        # handoff owns no files and therefore advertises no file checksums.
+        parsed = OrbitTraceManifest(ORBIT_TRACE_SCHEMA, trace_model, True, trace_id, canonical_time,
+                                    {}, {}, bool(valid_for_paper_main_results), ORBIT_TRACE_SCOPE,
+                                    tuple(canonical_warnings), canonical_provenance)
+        _bundle_sink.append(OrbitTraceBundle(parsed, tuple(catalog), tuple(ephemeris),
+                                             tuple(sgl), tuple(isl), tuple(sunlight)))
+        return parsed
     target = Path(output_dir)
     if target.exists() and any(target.iterdir()):
         raise ValueError(f"Orbit Trace output directory must be empty: {target}")
@@ -465,6 +476,30 @@ def _prepare_satellite_catalog(values: Iterable[Mapping[str, Any]]) -> list[dict
         key=lambda item: str(item["satellite_id"]),
         label="satellite catalog",
     )
+
+
+def _prepare_sgp4_rows(values, satellite_ids, time):
+    """Validate and normalize the private fixed-schema SGP4 producer in one pass."""
+    from .ephemeris_columns import VECTORS
+    shape = {"time_s", "satellite_id", "source_reference_frame", "earth_fixed_reference_frame", *VECTORS}
+    result = []
+    previous = None
+    for value in values:
+        if (value.keys() != shape or value["source_reference_frame"] != "TEME"
+                or value["earth_fixed_reference_frame"] != "ITRS"):
+            raise ValueError("unexpected internal SGP4 ephemeris schema")
+        sat = value["satellite_id"]
+        t = _bounded_time(value["time_s"], time, "ephemeris.time_s", allow_end=True)
+        if sat not in satellite_ids or (previous is not None and (t, sat) <= previous):
+            raise ValueError("unexpected satellite or out-of-order SGP4 ephemeris")
+        previous = t, sat
+        row = dict(value, time_s=t)
+        for key in VECTORS:
+            if len(value[key]) != 3:
+                raise ValueError(f"{key} must have three components")
+            row[key] = [_finite_float(x, key, time_value=False) for x in value[key]]
+        result.append(row)
+    return result
 
 
 def _prepare_ephemeris(

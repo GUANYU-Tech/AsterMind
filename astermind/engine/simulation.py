@@ -23,6 +23,7 @@ class Simulation:
         cell_factory=None,
         network_factory=None,
         physical_output_dir=None,
+        prepared_network=None,
         startup_progress=None,
         on_batch_complete=None,
         cell_init_workers=None,
@@ -36,6 +37,7 @@ class Simulation:
                 cell_factory=cell_factory,
                 network_factory=network_factory,
                 physical_output_dir=physical_output_dir,
+                prepared_network=prepared_network,
                 startup_progress=startup_progress,
                 on_batch_complete=on_batch_complete,
                 cell_init_workers=cell_init_workers,
@@ -52,6 +54,7 @@ class Simulation:
         cell_factory=None,
         network_factory=None,
         physical_output_dir=None,
+        prepared_network=None,
         startup_progress=None,
         on_batch_complete=None,
         cell_init_workers=None,
@@ -81,9 +84,11 @@ class Simulation:
         self.network = self.host = self._physics_lifetime = None
         self.topology = config.topology()
         report("physics")
-        self.physical, self._physics_lifetime = load_physics(
-            config, physical_output_dir
-        )
+        if prepared_network is None:
+            self.physical, self._physics_lifetime = load_physics(config, physical_output_dir)
+        else:
+            from astermind.engine.setup.physical_runtime import mission_runtime
+            self.physical = mission_runtime(prepared_network, config)
         report("network")
         self.host = DeviceRuntimeHost(self.topology, config, self.physical)
         self.loop = self.host.timeline
@@ -157,7 +162,7 @@ class Simulation:
         if config.compute_mode == "fast_mode" and config.cell_selection == "least_loaded_per_turn":
             self._case_study_load = Counter()
         self.cell_init_workers = self.cell_startup_policy["workers"]
-        if cell_factory is None:
+        if config.cells and cell_factory is None:
             # Resolve the native module graph on the owning thread first.
             from astermind.engine.compute.serving import ServingScheduler  # noqa: F401
             from astermind.engine.startup import initialize_cells
@@ -168,7 +173,7 @@ class Simulation:
                 workers=self.cell_init_workers,
                 progress=lambda **details: report("cells", **details),
             )
-        else:
+        elif cell_factory is not None:
             # Injected factories may mutate shared state during construction.
             self.cell_init_workers = 1
             self.cell_startup_policy.update(workers=1, source="custom_factory")
@@ -441,12 +446,14 @@ class Simulation:
                 )
             )
 
-    def run(self, *, batch_photo_link_updates=False):
+    def run(self, *, batch_photo_link_updates=False, max_exposures=1000):
         from astermind.engine.cell_events import ARRIVAL
 
         started = time.perf_counter()
         observation_runtime = None
         photo_plans = {}
+        coverage_orders = {}
+        coverage = {}
         planning_s = 0.
         if self.config.observations or self.config.photo_requests:
             from astermind.engine.observation import ObservationRuntime
@@ -455,11 +462,12 @@ class Simulation:
             if self.config.photo_requests:
                 from astermind.engine.photo_scheduler import plan_photos
                 before = time.perf_counter()
-                allocated, photo_plans, fixed_devices = plan_photos(self)
+                allocated, photo_plans, fixed_devices, expanded, coverage_orders = plan_photos(
+                    self, max_exposures=max_exposures)
                 planning_s = time.perf_counter() - before
                 observation_runtime.plan_batch(photo_plans, allocated, fixed_devices)
                 tasks.extend(allocated)
-                for req in self.config.photo_requests:
+                for req in expanded.values():
                     decision = photo_plans[req.id]
                     if decision["status"] == "rejected":
                         row = observation_runtime.results[req.id] = dict(status="pending", product=None, events=[])
@@ -516,12 +524,14 @@ class Simulation:
             from astermind.engine.photo_audit import audit_photos
             audit_started = time.perf_counter()
             audit = audit_photos(photo_plans, observations)
+            coverage = {key: order.report(observations) for key, order in coverage_orders.items()}
             audit_wall_s = time.perf_counter() - audit_started
         return {
             "schema_version": 2,
             "status": "completed"
             if all(s["status"] == "completed" for s in self.state.values())
             and all(s["status"] == "received" for s in observations.values())
+            and all(order["status"] == "completed" for order in coverage.values())
             and all(m["state"] == "completed" for m in self.migrations.records.values())
             else "completed_with_failures",
             "configuration": self.config.model_dump(),
@@ -531,6 +541,8 @@ class Simulation:
                 for (sat, _), store in observation_runtime.image_stores.items()
             ]} if observation_runtime else {}),
             **({"photo_plans": photo_plans, "photo_planning_wall_s": planning_s, "photo_audit": audit} if photo_plans else {}),
+            **({"photo_orders": coverage, "photo_exposures": {k: v.model_dump() for k, v in expanded.items()}}
+               if coverage else {}),
             "decisions": self.decisions,
             "request_state_events": self.request_state_events,
             "compute_completions": self.completions,

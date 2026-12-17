@@ -184,7 +184,7 @@ class AssemblyTests(TestCase):
         self.assertIsInstance(sat.devices[0], GPU)
         self.assertIsInstance(read_platform({"id": "b", "kind": "remote_sensing"}), RemoteSensingSatellite)
         self.assertEqual(read_platform(sat.model_dump()), sat)
-        self.assertEqual(NetworkNodeSpec("a", "communication", platform=sat.model_dump()).isl_terminals, 0)
+        self.assertEqual(NetworkNodeSpec("a", "communication", platform=sat.model_dump()).isl_terminals, 1)
         with self.assertRaises(ValueError):
             read_platform({"id": "a", "devices": [LaserTerminal(id="d").model_dump()] * 2})
 

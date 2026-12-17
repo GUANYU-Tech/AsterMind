@@ -8,7 +8,7 @@ alternative appears. This is a routing policy, not an exact shortest-path memo.
 from __future__ import annotations
 
 import bisect
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from copy import copy
@@ -30,6 +30,8 @@ class PathRouteCache:
         self.marker = None
         self.start = self.deadline = None
         self.period = None
+        self.routing_only = False
+        self.route_links_read = self.full_route_graphs = 0
         self.adjacency = MappingProxyType({})
         self.edges = {}
         self.link_states = {}
@@ -45,12 +47,14 @@ class PathRouteCache:
         result.snapshot_wall_s = result.search_wall_s = 0.
         return result
 
-    def synchronize(self, net, time_s):
+    def synchronize(self, net, time_s, *, routing_only=False):
         from astermind.engine.policies.routing import RoutingEdge
 
         marker = (net.revision, id(net.edges), id(net.link_frames))
-        if marker == self.marker and self.start <= time_s < self.deadline:
+        if marker == self.marker and self.start <= time_s < self.deadline and self.routing_only == routing_only:
             return
+        indexed = self.routing_only and marker == self.marker and self.start <= time_s
+        self.routing_only = routing_only
         started = perf_counter()
         if marker != self.marker:
             # Construct the supply-boundary index once per graph version.
@@ -63,6 +67,9 @@ class PathRouteCache:
         period = bisect.bisect_right(self.geometry_times, time_s) - 1
         index = bisect.bisect_right(self.boundaries, time_s)
         deadline = self.boundaries[index] if index < len(self.boundaries) else net.end_s
+        if routing_only:
+            self._synchronize_mission(net, time_s, marker, period, deadline, started, indexed)
+            return
         provider = getattr(net, "prepared_route_frames", None)
         prepared = provider.at(net, time_s) if provider is not None else None
         if prepared is not None:
@@ -96,6 +103,91 @@ class PathRouteCache:
         adjacency = MappingProxyType({node: tuple(sorted(rows, key=lambda e: (e.target, e.link_id)))
                                            for node, rows in adjacency.items()})
         self._install(marker, time_s, deadline, period, adjacency, edges, states, directions, started)
+
+    def _synchronize_mission(self, net, at, marker, period, deadline, started, indexed):
+        """Apply offline contact deltas; refresh live distances when the orbit advances."""
+        from astermind.engine.clock import Time
+        from astermind.engine.policies.routing import RoutingEdge
+
+        new_index = marker != self.marker or not indexed
+        patch = getattr(net, "route_patch", None)
+        changed = ()
+        if (self.start is not None and self.start <= at and patch and patch[0] == self.marker
+                and hasattr(self, "live") and self._sparse_marker == self.marker):
+            indexed, changed = True, patch[1]
+        if new_index:
+            transitions = defaultdict(set)
+            for link, times in net.link_times.items():
+                for t in times:
+                    transitions[t].add(link)
+            for physical, times in net.physical.attribute_boundaries.items():
+                for t in times:
+                    transitions[t].update(net._physical_ids.get(physical, ()))
+            for (link, _, _), data in net._directions.items():
+                for ns, _ in data.get("schedule", ()):
+                    transitions[Time.from_ns(ns)].add(link)
+            self.transitions = transitions
+            self.transition_times = sorted(transitions)
+        self._sparse_marker = marker
+        if not indexed:
+            self.full_route_graphs += 1
+            touched = net.edge_by_id.keys()
+            live, edges, adjacency = set(), {}, {}
+        else:
+            live, edges, adjacency = self.live.copy(), self.edges.copy(), dict(self.adjacency)
+            lo, hi = (bisect.bisect_right(self.transition_times, t) for t in (self.start, at))
+            touched = set(live) if period != self.period else set()
+            touched.update(changed)
+            for t in self.transition_times[lo:hi]:
+                touched.update(self.transitions[t])
+        updates = defaultdict(dict)
+        for link in touched:
+            self.route_links_read += 1
+            edge = net.edge_by_id[link]
+            index = bisect.bisect_right(net.link_times[link], at) - 1
+            row = net.link_frames[link][index] if index >= 0 else {}
+            up = (row.get("state") == "UP" and row.get("ready_s", net.start_s) <= at
+                  and not net.faulted(edge) and net.metadata(edge).get("device_link_id") not in net.disabled_device_links)
+            if up:
+                live.add(link)
+                distance = net.distance(edge, at)
+                if not math.isfinite(distance) or distance < 0:
+                    raise ValueError("routing distance must be finite and nonnegative")
+            else:
+                live.discard(link)
+            a, b = edge["endpoint_a"], edge["endpoint_b"]
+            for src, dst in ((a, b), (b, a)):
+                key = link, src, dst
+                item = None
+                if up and net.allows_hop(src, dst):
+                    attrs = net.directional_attributes(edge, src, dst, at)
+                    if attrs["bandwidth_bps"] > 0 and not attrs.get("direction_blocked"):
+                        item = RoutingEdge(link, src, dst, distance)
+                if item != edges.get(key):
+                    updates[src][key] = item
+                    if item is None:
+                        edges.pop(key)
+                    else:
+                        edges[key] = item
+        for src, changes in updates.items():
+            neighbors = [e for e in adjacency.get(src, ()) if e.key not in changes]
+            neighbors.extend(e for e in changes.values() if e is not None)
+            if neighbors:
+                adjacency[src] = tuple(sorted(neighbors, key=lambda e: (e.target, e.link_id)))
+            else:
+                adjacency.pop(src, None)
+        self.live = live
+        self._install(marker, at, deadline, period, MappingProxyType(adjacency), edges, {}, {}, started)
+
+    def observe_idle(self, net, time_s):
+        """Invalidate retained routes without constructing an unused communication frame."""
+        if self.start is None or time_s < self.start or bisect.bisect_right(self.geometry_times, time_s) - 1 != self.period:
+            self.invalidations += len(self.entries)
+            self.entries.clear()
+        elif time_s >= self.deadline or (net.revision, id(net.edges), id(net.link_frames)) != self.marker:
+            # At an intermediate contact boundary preserve the policy's exact
+            # path retention, including a failure and recovery between queries.
+            self.synchronize(net, time_s, routing_only=self.routing_only)
 
     def _install(self, marker, time_s, deadline, period, adjacency, edges, states, directions, started):
         rewind = self.start is not None and time_s < self.start
@@ -138,6 +230,7 @@ class PathRouteCache:
 
     def info(self):
         return dict(entries=len(self.entries), hits=self.hits, searches=self.searches,
+                    full_mission_graphs=self.full_route_graphs, mission_links_read=self.route_links_read,
                     invalidations=self.invalidations, negative_hits=self.negative_hits,
                     snapshot_builds=self.snapshot_builds,
                     snapshot_wall_s=self.snapshot_wall_s, search_wall_s=self.search_wall_s)

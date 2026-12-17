@@ -1,5 +1,25 @@
 """Create live Engine network state from Builder-prepared physical data."""
 
+def mission_runtime(baseline, config):
+    from dataclasses import replace
+    from astermind.engine.setup.faults import random_faults_enabled, realize_runtime_faults
+    from astermind.engine.setup.network_spec import NetworkSpec
+    from astermind.engine.topology import candidate_links
+
+    if config.physical_network != baseline.mission_input or config.fast_orbital_route_frames is not None:
+        raise ValueError("prepared mission network differs from the requested physical scene")
+    runtime = baseline.fork()
+    runtime.pointing = baseline.pointing.fork() if baseline.pointing else None
+    spec = replace(baseline.spec, transport_model="runtime_comm")
+    if config.runtime_network:
+        spec = NetworkSpec.from_prepared({**spec.to_dict(), **config.runtime_network})
+    edges = candidate_links(spec) if random_faults_enabled(spec.random_faults) else ()
+    runtime.spec = realize_runtime_faults(spec, runtime.environment_times, edges)
+    if not runtime.known_fault_links(runtime.spec):
+        raise ValueError("unknown fault link")
+    apply_cell_topology(runtime, config)
+    return runtime
+
 def create_physical_runtime(config, root, metadata, concrete, spec, trace):
     from astermind.engine.topology import candidate_links
     from astermind.engine.setup.faults import realize_runtime_faults

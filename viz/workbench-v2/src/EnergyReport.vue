@@ -6,9 +6,11 @@ import {tr} from './locale'
 const props = defineProps<{report:EnergyReport; node:string; time:number}>()
 const emit = defineEmits<{seek:[seconds:number]}>()
 const ids = computed(() => Object.keys(props.report.satellites))
-const selected = ref(ids.value[0])
-watch(() => props.node, id => {
+const selected = ref('')
+watch([() => props.node, ids], ([id, nodes]) => {
   if (props.report.satellites[id]) selected.value = id
+  else if (!props.report.satellites[selected.value])
+    selected.value = nodes.find(n=>props.report.satellites[n].kind==='compute') ?? nodes[0]
 }, {immediate:true})
 const sat = computed(() => props.report.satellites[selected.value])
 const last = computed(() => sat.value.samples.at(-1)!)
@@ -17,19 +19,31 @@ const shortages = computed(() => ids.value.filter(id => props.report.satellites[
 const fmt = (v:number) => v.toLocaleString(undefined, {maximumFractionDigits: v < 1 ? 5 : 3})
 const parts:Record<string,[string,string]> = {
   camera:['光学相机','Camera'],sar:['雷达','Radar'],
+  camera_active:['拍照增量','Camera activity'],sar_active:['雷达采集增量','Radar activity'],
+  cpu_idle:['CPU 基础','CPU baseline'],storage:['星上存储','Storage'],switch:['交换机','Switch'],
   platform:['平台常开','Platform'],host:['主机','Host'],gpu_idle:['GPU 基础','GPU baseline'],
   matrix:['矩阵运算','Matrix'],memory:['显存访问','Memory'],laser:['星间激光','ISL'],rf:['星地射频','GSL'],
   gpu_active:['GPU 活动增量','GPU activity'],cpu_active:['CPU 活动','CPU activity'],auxiliary:['其他设备','Auxiliary']
 }
-const interval = computed(() => {
-  const rows = sat.value.samples
-  let lo = 0, hi = rows.length-1
+function stepAt(rows:number[][], time:number) {
+  let lo = 0, hi = rows.length
   while (lo+1<hi) {
     const mid = (lo+hi)>>1
-    if (rows[mid][0] <= props.time) lo=mid
+    if (rows[mid][0] <= time) lo=mid
     else hi=mid
   }
   return lo
+}
+const interval = computed(() => Math.min(stepAt(sat.value.samples,props.time),sat.value.samples.length-2))
+const totals = computed(() => {
+  const rows=[]
+  for(const [name,summary] of [[selected.value,sat.value],[tr('全星座','Fleet'),props.report.fleet]] as const) {
+    if(!summary?.power_samples?.length)continue
+    const samples=summary.power_samples
+    rows.push({name,watts:samples[stepAt(samples,props.time)][1],avg:summary.average_power_w!,
+      peak:summary.peak_power_w!,wh:summary.total_energy_wh!})
+  }
+  return rows
 })
 const current = computed(() => {
   const rows=sat.value.samples
@@ -72,7 +86,9 @@ function jump(event:MouseEvent) {
   emit('seek',duration.value*Math.min(1,Math.max(0,(event.clientX-rect.left)/rect.width)))
 }
 function download() {
-  const csv=['time_s,battery_wh,bus_demand_wh,solar_bus_wh,consumed_wh',...sat.value.samples.map(row=>row.join(','))]
+  const steps=sat.value.power_samples
+  const csv=['time_s,battery_wh,bus_demand_wh,solar_bus_wh,consumed_wh'+(steps?',load_w':''),
+    ...sat.value.samples.map(row=>steps?[...row,steps[stepAt(steps,row[0])][1]].join(','):row.join(','))]
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([csv.join('\n')],{type:'text/csv'}))
   a.download=selected.value+'-energy.csv'
@@ -95,6 +111,13 @@ function download() {
     <span>T + {{fmt(time)}} s</span>
     <button type="button" @click="download">{{tr('下载曲线','Export')}} CSV ↓</button>
   </div>
+  <table v-if="totals.length">
+    <thead><tr><th>{{tr('平台与设备需求','Load demand')}}</th><th>{{tr('当前功率','Current')}} (W)</th>
+      <th>{{tr('平均功率','Average')}} (W)</th><th>{{tr('峰值功率','Peak')}} (W)</th><th>{{tr('全程电量需求','Energy')}} (Wh)</th></tr></thead>
+    <tbody><tr v-for="r in totals" :key="r.name"><th>{{r.name}}</th><td>{{fmt(r.watts)}}</td>
+      <td>{{fmt(r.avg)}}</td><td>{{fmt(r.peak)}}</td><td>{{fmt(r.wh)}}</td></tr></tbody>
+  </table>
+  <div v-if="totals.length" class="foot">{{tr('表中功率与电量按设备端统计，下方母线需求包含配电损耗。','The table shows load demand. Bus demand below includes distribution losses.')}}</div>
   <div class="plots">
     <div v-for="c in charts" :key="c.col" class="plot">
       <label>{{c.title}} <b>{{fmt(current[c.col])}} Wh</b></label>
@@ -151,6 +174,9 @@ summary{cursor:pointer}strong,.warn{color:var(--amber)}
 .options,.foot,.range,label{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .options,.foot,.breakdown{margin-top:12px;color:var(--muted);font-size:13px}
 .options button,.options select{padding:6px 10px;font:inherit}
+table{width:100%;margin-top:12px;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:7px 4px}
+th:first-child{text-align:left}thead{color:var(--muted)}td:first-of-type{color:var(--mint)}
 .plots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:12px}
 .bus{margin-top:16px;color:var(--mint)}
 .bus label{justify-content:flex-start;gap:6px 22px}

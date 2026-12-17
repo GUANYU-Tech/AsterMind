@@ -47,8 +47,15 @@ class PointingLinks:
                         self.variable_budget.add(link)
         for key, links in self.resources.items():
             node, kind, name = key
-            if kind == "pool" and name != "sgl" and len(links) <= getattr(net.nodes[node], name + "_terminals"):
-                continue
+            if kind == "pool" and name != "sgl":
+                capacity = getattr(net.nodes[node], name + "_terminals")
+                if len(links) <= capacity:
+                    continue
+                if (net.spec.relay_access_pairs is not None and name == "isl" and node in model.platforms
+                        and len(model.terminals(node, "laser")) <= capacity):
+                    # Named devices already enforce this quota. An access head
+                    # cannot contend with a reserved Grid head on the same relay.
+                    continue
             if len(links) > 1:
                 for link in links:
                     self.competitors[link].append(key)
@@ -126,7 +133,7 @@ def _signature(row):
     budgets = {node: tuple(b.get(k) for k in ("terminal_residual_urad", "pointing_error_rad", "snr_db",
                            "received_power_w", "bandwidth_bps", "uncapped_bandwidth_bps"))
                for node, b in row.get("pointing_budgets", {}).items()}
-    return _allocation_signature(row), budgets
+    return _allocation_signature(row), budgets, row.get("constant_residuals")
 
 
 def _transitions(rows):
@@ -139,16 +146,51 @@ def _transitions(rows):
 
 
 def publish(net, allocation, budgets, now):
+    net.pointing_repair_counts = dict(allocation_links=0, reused_eligibility=0, skipped_blocked=0)
     if not (allocation or budgets):
         return set()
     affected = net._pointing_links.component(allocation)
     patch = copy(net)
+    # Permanently blocked rivals never enter the allocator. Preserve their
+    # decision ticks (capture follow-ups can fall on another link's event).
+    idle_ticks, reusable = set(), set()
+    component_size = len(affected)
+    if not net.pointing.shared_drives:
+        times = net.pointing.times
+        index = bisect_right(times, now)
+        off_grid = not net.pointing.sample_hold and index > 0 and times[index-1] != now
+        next_probe = times[index] if index < len(times) else net.end_s
+        for link in affected - allocation:
+            saved = net.eligibility.get(link)
+            if not saved or saved[0][0] > now:
+                continue
+            # At a fractional command inside a crossing bracket, get the exact
+            # predicate at that boundary (including a change of rejection reason).
+            if off_grid and (crossings := net.pat_crossings.get(link)):
+                j = bisect_right(crossings, now)
+                if j < len(crossings) and crossings[j] <= next_probe:
+                    continue
+            reusable.add(link)
+            i = bisect_right(saved, now, key=lambda row: row[0]) - 1
+            if any(row[1] is None for row in saved[i:]):
+                continue
+            edge = net.edge_by_id[link]
+            profile = net.spec.link_profiles[edge.get("profile_id", edge["kind"])]
+            # A capacity change refreshes ranking weights even for a blocked edge.
+            if not net._capacity_changes(edge, profile, now):
+                affected.remove(link)
+                idle_ticks.update(row[0] for row in saved[i+1:])
     patch.edges = [net.edge_by_id[k] for k in sorted(affected)]
     patch.link_frames = {k: net.link_frames[k] for k in affected}
     if affected:
         patch.events = [e for e in net.events if e["link_id"] in affected]
-        patch._compile(from_s=now, reuse_crossings=affected - allocation)
+        patch._compile(from_s=now, reuse_crossings=affected - allocation,
+                       cached_eligibility=reusable, decision_ticks=idle_ticks)
         net.pat_crossings = {**net.pat_crossings, **patch.pat_crossings}
+        net.eligibility = {**net.eligibility, **patch.eligibility}
+        net.pointing_repair_counts.update(allocation_links=len(affected),
+                                          reused_eligibility=patch.reused_eligibility_count,
+                                          skipped_blocked=component_size-len(affected))
     for link in budgets - affected:
         edge = net.edge_by_id[link]
         history = net.link_frames[link]
@@ -165,13 +207,14 @@ def publish(net, allocation, budgets, now):
                 future.append(dict(row))
         for row in future:
             row.pop("pointing_budgets", None)
+            row.pop("constant_residuals", None)
         rows = net._pointing_budget_history(edge, past + future, now, {})
         for row, following in pairwise(rows):
             row["end_s"] = following["time_s"]
         rows[-1]["end_s"] = net.end_s
         patch.link_frames[link] = rows
     changed = {k for k, rows in patch.link_frames.items()
-               if list(_transitions(rows)) != list(_transitions(net.link_frames[k]))}
+               if rows is not net.link_frames[k] and list(_transitions(rows)) != list(_transitions(net.link_frames[k]))}
     if not changed:
         return changed
     updates = {k: patch.link_frames[k] for k in changed}

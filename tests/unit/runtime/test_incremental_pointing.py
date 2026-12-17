@@ -1,5 +1,6 @@
 from importlib.util import find_spec
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 from astermind.builder.config.platform import Attitude
 from astermind.engine import LinkProfile, NetworkNodeSpec, NetworkSpec, NetworkState
@@ -13,23 +14,48 @@ def maneuver(angle):
         for t, yaw in ((0, 0), (6, 0), (10, angle), (14, angle), (18, 0))])
 
 
-def network(sampling="continuous"):
+def network(sampling="continuous", *, blocked_rival=False):
     from viz.attitude_lab import _trace
     phases = (("a", 0), ("b", 5), ("c", 15), ("d", 20), ("e", 25))
+    pairs = (("a", "b"), ("b", "c"), ("d", "e"))
+    if blocked_rival:
+        phases += (("f", 10),)
+        pairs += (("b", "f"),)
     nodes = []
     for node, _ in phases:
         laser = dict(id="laser", kind="laser", mount=dict(axis=[1, 0, 0]))
         if node == "a":
             laser.update(capture_deg=18, track_deg=20, max_track_deg_s=180)
-        nodes.append(NetworkNodeSpec(node, "communication", platform=dict(id=node, devices=[laser])))
+        nodes.append(NetworkNodeSpec(node, "communication", platform=dict(id=node, devices=[] if node == "f" else [laser])))
     return NetworkState(_trace(phases, 550, 53, 30),
         NetworkSpec(tuple(nodes), {"communication_isl": LinkProfile(1e9, 2.)},
                     pointing_sampling=sampling, communication_topology="explicit",
-                    explicit_pairs=(("a", "b"), ("b", "c"), ("d", "e"))))
+                    explicit_pairs=pairs))
 
 
 @skipUnless(find_spec("Basilisk"), "requires the attitude extra")
 class IncrementalPointingTests(TestCase):
+    def test_unchanged_rival_reuses_eligibility_and_blocked_head_is_skipped(self):
+        net = network(blocked_rival=True)
+        reference = network(blocked_rival=True)
+        before = net.eligibility
+        for now, angle in ((4.25, 55.), (11.25, 25.)):
+            attitude = maneuver(angle)
+            gates, budgets, _ = install_sequence(net, "a", attitude, now)
+            with patch.object(net.pointing, "probe_options", wraps=net.pointing.probe_options) as pat:
+                publish(net, gates, budgets, now)
+            self.assertEqual({c.args[0]["link_id"] for c in pat.call_args_list}, {"communication_isl:a:b"})
+            self.assertEqual(net.pointing_repair_counts, dict(allocation_links=2, reused_eligibility=1, skipped_blocked=1))
+            self.assertIs(net.eligibility["communication_isl:b:c"], before["communication_isl:b:c"])
+            reference.pointing.set_sequence("a", attitude)
+            reference._compile(from_s=now)
+            self.assertEqual(net.events, reference.events)
+            for link in net.link_frames:
+                for t in set(net.link_times[link]) | set(reference.link_times[link]):
+                    actual, expected = net.link_at(link, t), reference.link_at(link, t)
+                    for key in ("state", "reason", "ready_s", "terminal_pair"):
+                        self.assertEqual(actual.get(key), expected.get(key))
+
     def test_small_slew_preserves_acquisition_and_revision(self):
         net = network()
         before = net.link_frames

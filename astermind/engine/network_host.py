@@ -25,10 +25,12 @@ class DeviceRuntimeHost(_EventEngine):
             physical=physical,
             bindings=config.physical_link_bindings,
             ground_owners=getattr(config, "ground_owners", ()),
-            prune_terminal_checks=getattr(config, "compute_mode", None) == "fast_mode",
+            prune_terminal_checks=True,
             indexed_fast_routes=getattr(config, "fast_orbital_route_frames", None) is not None,
         )
         self.orbital_frames = getattr(config, "fast_orbital_route_frames", None)
+        self.mission_transfers = network.mission_transfers = bool(
+            physical is not None and getattr(config, "photo_requests", ()) and not config.cells)
         self.fast_mode = getattr(config, "compute_mode", None) == "fast_mode"
         if (device_frames := getattr(config, "fast_device_route_frames", None)) is not None:
             from astermind.engine.state.prepared_route_frames import PreparedRouteFrames

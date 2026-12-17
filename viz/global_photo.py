@@ -1,13 +1,14 @@
 """Reproducible global M1 workload. City coordinates are nominal simulated sites."""
 from copy import deepcopy
 from functools import lru_cache
-from itertools import product
 
 import numpy as np
 
 from astermind.builder.orbit import walker_delta_elements, propagate_sgp4_teme, transform_sgp4_teme_to_itrs
 from astermind.engine.optical_strip import ground_hits, lon_lat
 from astermind.engine.state.network import ground_position_km
+from astermind.builder.config.platform import ACCESS_LASER, BACKBONE_LASERS
+from viz.mission_scene import mission_network
 from viz.observation_lab import DEFAULT_SATELLITE, EPOCH, compute_platform
 
 GLOBAL = "global-photo-v1"
@@ -167,40 +168,36 @@ def stations():
                  min_elevation_deg=10.) for name, lat, lon in (s.split() for s in SITES.splitlines() if s)]
 
 
-def scenario():
+def scenario(*, orbit_work=None):
     elements = walker_delta_elements(name="EO", altitude_km=550, inclination_deg=75, planes=6,
         satellites_per_plane=4, walker_phase=1, epoch_utc=EPOCH, u0_deg=13).to_dict()
-    nodes, relays, imaging_links = [], [], []
+    nodes = []
     seed = list(elements["satellites"])
     for i, row in enumerate(seed):
         sat = row["satellite_id"] = f"EO-{i//4+1:02d}-{i%4+1:02d}"
         platform = dict(deepcopy(DEFAULT_SATELLITE), id=sat)
-        forward = dict(id="ISL-F", kind="laser", mount=dict(position_m=[.6,0,0],axis=[1,0,0]))
-        aft = dict(id="ISL-A", kind="laser", mount=dict(position_m=[-.6,0,0],axis=[-1,0,0]))
-        platform["devices"].extend([forward, aft])
+        access = ACCESS_LASER.model_dump(mode="json", exclude_none=True)
+        platform["devices"].append(access)
         nodes.append(dict(node_id=sat, role="communication", platform=platform))
         relay = f"COM-{i//4+1:02d}-{i%4+1:02d}"
         elements["satellites"].append(dict(row, satellite_id=relay, satnum=200+i,
                                            mean_anomaly_deg=(row["mean_anomaly_deg"]-.6)%360))
         relay_platform = dict(id=relay, kind="communication", body_radius_m=.5,
-                              devices=[platform["devices"][1], forward, aft])
-        nodes.append(dict(node_id=relay, role="communication", platform=relay_platform))
-        relays.append(relay)
-        imaging_links.append((sat, relay))
+                              devices=[platform["devices"][1], *(d.model_dump(mode="json", exclude_none=True)
+                                                                for d in BACKBONE_LASERS)])
+        nodes.append(dict(node_id=relay, role="communication", plane=i//4, slot=i%4, platform=relay_platform))
         if i%4 == 0:
             cpu = f"CPU-{i//4+1:02d}"
             elements["satellites"].append(dict(row, satellite_id=cpu, satnum=100+i,
                                                mean_anomaly_deg=(row["mean_anomaly_deg"]+2)%360))
-            nodes.append(dict(node_id=cpu, role="compute", platform=compute_platform(cpu)))
+            cpu_platform = compute_platform(cpu)
+            cpu_platform["devices"][1] = access
+            nodes.append(dict(node_id=cpu, role="compute", platform=cpu_platform))
     sites=stations()
     nodes.extend(dict(node_id=s["ingress_id"],role="ground",sgl_terminals=4) for s in sites)
     return dict(schema_version="orbitserve.network_experiment.v1", elements=elements,
         time=dict(epoch_utc=EPOCH,duration_s=SPAN,step_s=10),ground_ingresses=sites,
-        network=dict(nodes=nodes,ground_roles=[],communication_topology="explicit",
-                     explicit_pairs=[*imaging_links, *product((s["ingress_id"] for s in sites), relays)],
-                     link_profiles=dict(communication_isl=dict(bandwidth_bps=20e6,setup_time_s=2,max_distance_km=4000),
-                                        sgl=dict(bandwidth_bps=2e6,setup_time_s=.1,max_distance_km=2500),
-                                        cross_layer=dict(bandwidth_bps=20e6,setup_time_s=2,max_distance_km=4000))))
+        network=mission_network(nodes, elements, sites, (6, 4), SPAN, 10, orbit_work=orbit_work))
 
 
 @lru_cache(maxsize=1)

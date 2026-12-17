@@ -251,6 +251,11 @@ class DeviceNetworkState(NetworkState):
 
     def _project(self, changed_links=None):
         physical = self.physical
+        self.route_patch = None
+        if changed_links is not None:
+            previous = self.revision, id(self.edges), id(self.link_frames)
+            device_ids = {k for link in changed_links for k in self._physical_ids.get(link, ())}
+            self.route_patch = previous, device_ids
         self.revision = physical.revision if physical is not None else 0
         self.active_faults = {}
         if physical is not None:
@@ -294,7 +299,7 @@ class DeviceNetworkState(NetworkState):
             edges = self.edges
         else:
             self.link_frames, self.link_times = dict(self.link_frames), dict(self.link_times)
-            edges = (self.edge_by_id[k] for link in changed_links for k in self._physical_ids.get(link, ()))
+            edges = (self.edge_by_id[k] for k in device_ids)
         for edge in edges:
             metadata = self._meta[edge["link_id"]]
             physical_id = metadata.get("physical_link_id")
@@ -356,6 +361,8 @@ class DeviceNetworkState(NetworkState):
 
     def route_node_allowed(self, node, source, target):
         owner = self.owner[node]
+        if self.physical is not None and self.physical.spec.relay_access_pairs is not None:
+            return self.physical.route_node_allowed(owner, self.owner[source], self.owner[target])
         return owner not in self.ground_owners or owner in {
             self.owner[source],
             self.owner[target],
@@ -451,7 +458,7 @@ class DeviceNetworkState(NetworkState):
             raise ValueError("runtime physical faults require a physical dataset")
         self.physical.observe_faults(observations, time_s)
         self._project()
-        self._validate_terminal_allocation()
+        self._validate_terminal_allocation(prune=True)
 
     def position(self, node, time_s):
         owner = self.owner[node]

@@ -111,6 +111,7 @@ class GlobalTimeline:
                     self.current_event = None
 
             # Physical updates and hop completions precede native Cell work.
+            dispatch.event_kind = kind
             self._host.push(at_s, 30 + priority, "external_callback", payload=dispatch)
             return event
         heapq.heappush(

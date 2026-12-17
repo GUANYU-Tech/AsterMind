@@ -47,7 +47,7 @@ def build_scene(
 ):
     from astermind.builder.physical.physical_dataset import load_dataset
     from astermind.builder.catalog import fast_kv_block_size
-    from astermind.engine import NetworkSpec, candidate_links
+    from astermind.engine import NetworkSpec, NetworkState, candidate_links
     from astermind.engine.state.physical_dataset import PhysicalAttributes
 
     prepare_cells = bool(requests or migrations or cell_layouts or (deployment is not None and not (observations or photo_requests)))
@@ -57,11 +57,18 @@ def build_scene(
     if batch:
         communication.setdefault("intra_mode", "surrogate")
         communication.setdefault("default_hardware_id", deployment.hardware_id)
-    root, _, _ = load_dataset(dataset)
-    concrete = json.loads(
-        (root / "materialized_input.json").read_text(encoding="utf-8")
-    )
-    spec = NetworkSpec.from_prepared(concrete["network"])
+    if not isinstance(dataset, NetworkState):
+        root, _, _ = load_dataset(dataset)
+        concrete = json.loads((root / "materialized_input.json").read_text(encoding="utf-8"))
+        spec = NetworkSpec.from_prepared(concrete["network"])
+        attributes = PhysicalAttributes(root / "physical_state.sqlite")
+        physical_ids = set(attributes.metadata["link_frames"])
+        edges = [edge for edge in candidate_links(spec) if edge["link_id"] in physical_ids]
+        reference = dict(physical_dataset=str(root))
+    else:
+        concrete = dataset.mission_input
+        spec, edges = dataset.spec, dataset.edges
+        reference = dict(physical_network=concrete)
     groups, grounds = defaultdict(list), []
     installed = {}
     for node in spec.nodes:
@@ -109,9 +116,6 @@ def build_scene(
     # The verified export already prunes adaptive pairs with no contact in the
     # horizon. Re-enumerating the combinatorial candidate graph would create
     # device links that the physical Runtime intentionally does not contain.
-    attributes = PhysicalAttributes(root / "physical_state.sqlite")
-    physical_ids = set(attributes.metadata["link_frames"])
-    edges = [edge for edge in candidate_links(spec) if edge["link_id"] in physical_ids]
     degree = defaultdict(int)
     for edge in edges:
         degree[edge["endpoint_a"]] += 1
@@ -263,7 +267,7 @@ def build_scene(
     value = dict(
         schema_version="orbitserve.native_cells.v1",
         physical=physical,
-        physical_dataset=str(root),
+        **reference,
         physical_link_bindings=bindings,
         ground_owners=grounds,
         satellite_roles={

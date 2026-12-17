@@ -142,13 +142,45 @@ def resolve_config(parameters=None, expected=None):
 
 
 @lru_cache(maxsize=128)
-def _configuration(location, identity, serialized):
+def _configuration(location, identity, serialized, pointing_error_rad=None):
     config, _, validator = _modules(location, identity)
     data = json.loads(serialized)
+    if pointing_error_rad is not None:
+        if not any(f.name == "pointing_error_rad" for f in fields(config.ChannelConfig)):
+            raise ISLSimUnavailable("The bound ISLSim does not support pointing_error_rad")
+        data["channel"]["pointing_error_rad"] = pointing_error_rad
     cfg = config.FSOConfig(tx=config.TXConfig(**data['tx']), rx=config.RXConfig(**data['rx']),
                            channel=config.ChannelConfig(**data['channel']))
     validator.validate_config(cfg)
     return cfg
+
+
+def feasible_range_bracket(profile):
+    """Certified nominal BER feasibility for the bundled Friis/EDFA model only.
+
+    At fixed terminal settings, received power falls as 1/d² and every
+    modulation's BER increases with range. A different external model uses
+    direct evaluation. The bracket never approximates a rate or an SNR.
+    """
+    hashes = profile.islsim_source_sha256
+    # Same reviewed link_model.py with LF, CRLF, or the distributed mixed endings.
+    if hashes.get("link_model.py") not in {
+        "9ec42320e02c456c81bb774f336ef3bf214003f4a6252a570a2874b2a40b07e2",
+        "ea250583ff183ddcaac71bffbacfdd2b9bc8c62ea8ed1194ceded4d8bc209814",
+        "3a32194ed3f0927756a9b84f248b106904aae8850360c6271b228e707a4bacc9",
+    } or not profile.max_distance_km:
+        return None
+    hi = profile.max_distance_km
+    if calculate(profile, hi)["link_feasible"]:
+        return hi, math.inf
+    lo = 0.
+    for _ in range(32):
+        mid = (lo + hi) / 2
+        if calculate(profile, mid)["link_feasible"]:
+            lo = mid
+        else:
+            hi = mid
+    return lo, hi
 
 
 def calculate(profile, distance_km, *, pointing_error_rad: float | None = None):
@@ -161,23 +193,16 @@ def calculate(profile, distance_km, *, pointing_error_rad: float | None = None):
         raise ValueError('pointing_error_rad must be a finite nonnegative angle')
     # Configuration construction is portable. Only an actual local calculation
     # binds the external implementation, then reuses that immutable binding.
-    with _LOCK:
-        if profile._islsim_binding is None:
-            root, identity, _ = _api(profile.islsim_source_sha256)
-            object.__setattr__(profile, '_islsim_binding', (root, identity))
-        root, identity = profile._islsim_binding
-    identity_key = tuple(sorted(identity.items()))
-    config, model, _ = _modules(str(root), identity_key)
-    parameters = profile.islsim_config
-    if pointing_error_rad is not None:
-        if not any(field.name == 'pointing_error_rad' for field in fields(config.ChannelConfig)):
-            raise ISLSimUnavailable('The bound ISLSim does not support pointing_error_rad')
-        parameters = {
-            **parameters,
-            'channel': {**parameters['channel'], 'pointing_error_rad': float(pointing_error_rad)},
-        }
-    cfg = _configuration(str(root), identity_key,
-                         json.dumps(parameters, sort_keys=True, allow_nan=False))
+    if profile._islsim_binding is None:
+        with _LOCK:
+            if profile._islsim_binding is None:
+                root, identity, _ = _api(profile.islsim_source_sha256)
+                binding = (str(root), tuple(sorted(identity.items())),
+                           json.dumps(profile.islsim_config, sort_keys=True, allow_nan=False), identity)
+                object.__setattr__(profile, "_islsim_binding", binding)
+    location, identity_key, serialized, identity = profile._islsim_binding
+    _, model, _ = _modules(location, identity_key)
+    cfg = _configuration(location, identity_key, serialized, pointing_error_rad)
     value = model.compute_link(cfg, distance_km)
     rate = value.total_bw_gbps * 1e9
     if not math.isfinite(rate) or rate < 0 or type(value.feasible) is not bool:

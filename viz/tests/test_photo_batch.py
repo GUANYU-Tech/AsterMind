@@ -41,6 +41,32 @@ class GlobalPhotoTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "1000"):
             Batch.model_validate(dict(requests=[dict(first, capture_count=1000), request("other")]))
 
+    def test_cached_mission_routes_match_full_frames_with_contention_and_outage(self):
+        from unittest.mock import patch
+        from astermind.engine.network_host import DeviceCommunicationRuntime
+        from viz import photo_batch
+        jobs = [request("raw", at=40, imaging_candidates=["SW-EO-01"]),
+                request("remote", "remote", at=40, imaging_candidates=["SW-EO-02"])]
+        payload = dict(requests=jobs, faults=[dict(target_type="node", target_id="SW-EO-01",
+                                                   start_s=40.0005, end_s=55.375)])
+        original = DeviceCommunicationRuntime.__init__
+        def full(runtime, host, topology):
+            host.mission_transfers = host.net.mission_transfers = False
+            original(runtime, host, topology)
+        with patch.object(photo_batch, "_physical_cache", None):
+            with patch.object(DeviceCommunicationRuntime, "__init__", full):
+                reference, _ = run_batch(payload)
+            actual, _ = run_batch(payload)
+            clean, _ = run_batch(dict(requests=jobs))
+        self.assertEqual(actual["missions"], reference["missions"])
+        self.assertEqual(actual["fault_events"], reference["fault_events"])
+        self.assertEqual(actual["audit"], [])
+        self.assertTrue(actual["physical_timing_s"]["cache_hit"])
+        self.assertEqual(actual["communication_timing"]["full_network_frame_builds"], 0)
+        self.assertGreater(actual["communication_timing"]["projected_transfer_links"], 0)
+        self.assertFalse(clean["fault_events"])
+        self.assertEqual(clean["counts"], {"received": 2})
+
     def test_only_pre_maneuver_uploads_share_a_projection(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -118,7 +144,7 @@ class ImageDeliveryTest(unittest.TestCase):
         from astermind.builder.config.observation import PhotoRequest
         with self.assertRaises(ValidationError):
             PhotoRequest.model_validate(dict(request("override"), image_bytes=1))
-        jobs = [request("too-late", at=95, latest_capture_s=100, delivery_deadline_s=96, imaging_candidates=["SW-EO-01"]),
+        jobs = [request("too-late", at=95, latest_capture_s=100, delivery_deadline_s=95.001, imaging_candidates=["SW-EO-01"]),
                 request("on-time", at=95, latest_capture_s=100, delivery_deadline_s=125, imaging_candidates=["SW-EO-02"])]
         summary, _ = run_batch(dict(requests=jobs))
         self.assertEqual(summary["audit"], [])
@@ -215,7 +241,7 @@ class ImageDeliveryTest(unittest.TestCase):
         from viz.photo_batch import fault_links
 
         defaults = editor_defaults()
-        definition = {field: defaults[field] for field in MissionScene.model_fields}
+        definition = {**{field: defaults[field] for field in MissionScene.model_fields}, "direct_with_backbone": False}
         station = definition["stations"][0]["ingress_id"]
         links = fault_links("custom", station, definition)
         self.assertEqual([link["peer"] for link in links], ["COM-01-01"])
@@ -239,7 +265,7 @@ class ImageDeliveryTest(unittest.TestCase):
         from viz.mission_scene import MissionScene, editor_defaults
 
         defaults = editor_defaults()
-        definition = {name: defaults[name] for name in MissionScene.model_fields}
+        definition = {**{name: defaults[name] for name in MissionScene.model_fields}, "direct_with_backbone": False}
         by_role = {s["kind"]: s for s in definition["shells"]}
         cards = {"local": "nvidia_h200", "remote": "metax_c500"}
         for execution, role in (("local", "remote_sensing"), ("remote", "compute")):
@@ -576,7 +602,8 @@ class ConcurrentPhotoTest(unittest.TestCase):
         from viz.photo_batch import fault_links
         sat, station = "SW-EO-01", "Shanghai-RX"
         link = next(e["id"] for e in fault_links("local", sat) if e["peer"] == station)
-        start, end = 41.125, 55.375
+        # Disrupt the 20 Gbps downlink halfway through sending the 2.36 MB original.
+        start, end = 40.0005, 55.375
         summary, _ = run_batch(dict(requests=[request("relay", at=40)],
                                     faults=[dict(target_type="link", target_id=link, start_s=start, end_s=end)]))
         self.assertEqual([e["time_s"] for e in summary["fault_events"]], [start, end])

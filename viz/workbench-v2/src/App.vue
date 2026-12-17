@@ -20,7 +20,7 @@ onMounted(()=>{if(page==='v1.1'||inReplay)load()})
 </script>
 <template>
 <header class="mast"><div class="mast-inner">
-<a class="brand" href="/v1.1/" aria-label="AsterMind"><span class="orbit-icon" aria-hidden="true"></span>AsterMind</a>
+<a class="brand" href="/"><span class="orbit-icon" aria-hidden="true"></span><span class="brand-label">AsterMind<small>{{tr('返回主页面','Back to home')}}</small></span></a>
 <nav :aria-label="tr('遥感导航','Observation navigation')"><a href="/v1.1/" :aria-current="page==='v1.1'?'page':undefined">{{tr('遥感星座仿真','Earth observation constellation simulation')}}</a><a href="/v1.1/tasks" :aria-current="page==='tasks'?'page':undefined">{{tr('新建任务','New run')}}</a><a href="/v1.1/history" :aria-current="page==='history'?'page':undefined">{{tr('运行记录','Run history')}}</a></nav>
 <div class="util"><button @click="en=!en" :aria-label="tr('切换到英文','Switch to Chinese')">{{en?'中文':'EN'}}</button></div>
 </div></header>

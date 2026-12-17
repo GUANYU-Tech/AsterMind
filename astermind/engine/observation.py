@@ -207,7 +207,8 @@ class ObservationRuntime:
         elapsed = perf_counter() - started + self.probe_wall_s
         self.projection_updates.append(dict(time_s=now, satellites=len(self.changed_satellites),
             link_checks=self.probe_count, allocation_candidates=len(self.changed_gates),
-            budget_candidates=len(self.changed_budgets), updated_links=len(changed), wall_s=elapsed))
+            budget_candidates=len(self.changed_budgets), updated_links=len(changed), wall_s=elapsed,
+            **self.sim.physical.pointing_repair_counts))
         self.projection_wall_s += elapsed
         self.projection_count += 1
         self.changed_gates.clear()

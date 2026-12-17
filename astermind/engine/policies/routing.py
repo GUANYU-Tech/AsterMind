@@ -33,12 +33,16 @@ class _QueryAdjacency(Mapping):
     Built-in searches test only newly visited neighbors. Custom selectors retain
     the same filtered Mapping contract and materialize only rows they request.
     """
-    def __init__(self, base, net, source, target, kinds, avoid_nodes):
+    def __init__(self, base, net, source, target, kinds, avoid_nodes, direct_owners=None):
+        self.direct_owners = direct_owners
+        self.owners = getattr(net, "owner", {})
         self.base, self.net = base, net
         self.source, self.target = source, target
         self.kinds, self.avoid_nodes = kinds, avoid_nodes
 
     def node_allowed(self, node):
+        if self.direct_owners is not None and self.owners.get(node, node) not in self.direct_owners:
+            return False
         return node not in self.avoid_nodes and (
             node == self.source or self.net.route_node_allowed(node, self.source, self.target))
 
@@ -151,13 +155,28 @@ def select_route(net, source, target, time_s, policy="min_hops", *, kinds=None, 
     selector = get_routing_policy(policy)
     if source not in net.nodes or target not in net.nodes or not net.start_s <= time_s < net.end_s:
         raise NetworkUnavailable("route_endpoint_or_time_unavailable")
-    cache = net.path_route_snapshot(time_s)
+    cache = (net.path_route_snapshot(time_s, routing_only=True)
+             if getattr(net, "mission_transfers", False) else net.path_route_snapshot(time_s))
     kinds = None if kinds is None else frozenset(kinds)
     avoid_nodes = frozenset(avoid_nodes or ())
-    key = (source, target, policy, kinds, avoid_nodes)
+    physical = getattr(net, "physical", None) or net
+    owners = getattr(net, "owner", {})
+    endpoints = tuple(sorted((owners.get(source, source), owners.get(target, target))))
+    if policy in {"min_hops", "min_propagation"} and endpoints in getattr(physical, "direct_mission_peers", ()):
+        direct = _snapshot_route(cache, net, source, target, time_s, policy, selector, kinds, avoid_nodes, endpoints)
+        if direct is not None:
+            return direct
+    result = _snapshot_route(cache, net, source, target, time_s, policy, selector, kinds, avoid_nodes)
+    if result is None:
+        raise NetworkUnavailable("no_current_route")
+    return result
+
+
+def _snapshot_route(cache, net, source, target, time_s, policy, selector, kinds, avoid_nodes, direct_owners=None):
+    key = (source, target, policy if direct_owners is None else "direct/" + policy, kinds, avoid_nodes)
     found, result = cache.get(key)
     if not found:
-        adjacency = _QueryAdjacency(cache.adjacency, net, source, target, kinds, avoid_nodes)
+        adjacency = _QueryAdjacency(cache.adjacency, net, source, target, kinds, avoid_nodes, direct_owners)
         graph = RoutingGraph(adjacency, time_s)
         cache.searches += 1
         started = perf_counter()
@@ -180,8 +199,6 @@ def select_route(net, source, target, time_s, policy="min_hops", *, kinds=None, 
                 distance += edge.distance_km
             result = SelectedRoute(nodes, tuple(hops), distance, policy)
         cache.remember(key, result)
-    if result is None:
-        raise NetworkUnavailable("no_current_route")
     return result
 
 def _flow_leg_budget(net, leg, query_time):

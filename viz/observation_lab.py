@@ -23,6 +23,8 @@ from astermind.engine.optical_strip import ground_hits, lon_lat
 from astermind.engine.state.network import ground_position_km
 from astermind.engine.state.pointing import unit
 
+from viz.photo_links import PhotoLinkRates
+
 EPOCH = "2026-05-01T00:00:00.000000Z"
 DURATION = 180
 AIM = 95
@@ -163,6 +165,7 @@ def _run(encoded):
     bundle, _ = orbit()
     elements = bundle.to_dict()
     elements["satellites"][0]["satellite_id"] = sat["id"]
+    optical_kinds = ("cross_layer",) if remote else ()
     manifest = dict(
         schema_version="orbitserve.network_experiment.v1",
         time=dict(epoch_utc=EPOCH, duration_s=DURATION, step_s=2),
@@ -174,7 +177,7 @@ def _run(encoded):
                 dict(node_id=STATION["ingress_id"], role="ground", sgl_terminals=1),
             ],
             communication_topology="explicit",
-            link_profiles={"sgl": dict(bandwidth_bps=2e6, setup_time_s=0.1, max_distance_km=2500)},
+            link_profiles=PhotoLinkRates().profiles(*optical_kinds),
         ),
     )
     if remote:
@@ -192,7 +195,6 @@ def _run(encoded):
         net["nodes"][1]["sgl_terminals"] = 2
         net["nodes"].append(dict(node_id=COMPUTE_ID, role="compute", platform=compute))
         net["ground_roles"] = ["communication", "compute"]
-        net["link_profiles"]["cross_layer"] = dict(bandwidth_bps=20e6, setup_time_s=2, max_distance_km=4000)
     task = requested or Observation(
         id="EO-001",
         satellite=sat["id"],

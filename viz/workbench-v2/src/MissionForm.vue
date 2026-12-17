@@ -10,7 +10,7 @@ import StorageSizeField from './StorageSizeField.vue'
 import presentation from './global-presentation.json'
 
 // Same tasks and hardware as the delivery demo. Only the power supply changes.
-const energyDemo={...presentation,energy:{area_m2:1.32,capacity_wh:250}}
+const energyDemo={...presentation,energy:{by_kind:{compute:{area_m2:1.32,capacity_wh:250}}}}
 
 type Panel='fleet'|'stations'|'faults'|'requests'
 const equipment = ref<InstanceType<typeof ShellEditor>>()
@@ -32,6 +32,8 @@ const siteIds=computed(()=>data.value?.stations.map(s=>s.ingress_id)??[])
 const definition=computed<Definition>(()=>({
   duration_s:data.value!.duration_s,step_s:data.value!.step_s,stations:data.value!.stations,
   dynamic_islsim_pointing_loss:data.value!.dynamic_islsim_pointing_loss,
+  direct_with_backbone:data.value!.direct_with_backbone,
+  link_rates:data.value!.link_rates,
   shells:data.value!.shells.filter(s=>enabled.value[s.kind]).map(s=>{
     const ids=new Set(members(s))
     return {...s,overrides:Object.fromEntries(Object.entries(s.overrides).filter(([id])=>ids.has(id)))}
@@ -82,7 +84,6 @@ async function run(body?:unknown){
   try{
     if(body===undefined){
       const d=definition.value
-      if(!enabled.value.communication)fail('fleet',tr('星地接入需要启用通信星座','Enable the relay constellation for ground access'))
       if(!enabled.value.remote_sensing)fail('fleet',tr('请启用遥感星座完成拍摄','Enable the imaging constellation to take photos'))
       if(new Set(siteIds.value).size!==siteIds.value.length)fail('stations',tr('站点编号重复','Station IDs must be unique'))
       if(faults.value.some(f=>!f.target_id||f.target_type==='node'&&!nodes.value.includes(f.target_id)||!(0<=f.start_s&&f.start_s<f.end_s&&f.end_s<=d.duration_s)))
@@ -164,17 +165,21 @@ onMounted(load)
 <div class="fields"><label>{{tr('仿真时长（秒）','Simulation duration (s)')}}<input type="number" min="1" required v-model.number="data.duration_s"></label>
 <label>{{tr('拓扑时间片（秒）','Topology step (s)')}}<input type="number" min="1" required v-model.number="data.step_s"></label></div>
 <label class="inline-check"><input type="checkbox" v-model="data.dynamic_islsim_pointing_loss">{{tr('将激光终端指向误差计入链路带宽','Apply laser terminal pointing loss to link bandwidth')}}</label>
+<label class="inline-check" v-if="enabled.communication"><input type="checkbox" v-model="data.direct_with_backbone"/> {{tr('优先直连，直连不可用时通过通信骨干中继','Prefer direct links and use the relay backbone when unavailable')}}</label>
 <ShellEditor ref="equipment" :energy-defaults="data.energy_defaults" :shells="data.shells" :catalog="data.device_catalog" :enabled="enabled"/>
+<div class="fields"><label>{{tr('星地上行（Gbps）','Ground uplink (Gbps)')}}<input type="number" min="0.000001" step="any" required v-model.number="data.link_rates.ground_uplink_gbps"></label>
+<label>{{tr('星地下行（Gbps）','Ground downlink (Gbps)')}}<input type="number" min="0.000001" step="any" required v-model.number="data.link_rates.ground_downlink_gbps"></label>
+<label>{{tr('星间激光每方向上限（Gbps）','Optical ISL limit per direction (Gbps)')}}<input type="number" min="0.000001" step="any" required v-model.number="data.link_rates.optical_terminal_gbps"></label></div>
 <div><button type="button" @click="pane='stations'">{{tr('配置地面站','Configure ground stations')}} →</button></div></div>
 <div v-show="pane==='stations'" data-pane="stations" class="editor-stack"><h2>{{tr('地面站','Ground stations')}}</h2>
-<StationEditor :stations="data.stations" :catalog="data.station_catalog"/><div><button type="button" @click="pane='faults'">{{tr('配置故障注入','Configure outages')}} →</button></div></div>
+<StationEditor :stations="data.stations" :catalog="data.station_catalog" :china="data.china_station_catalog"/><div><button type="button" @click="pane='faults'">{{tr('配置故障注入','Configure outages')}} →</button></div></div>
 <div v-show="pane==='faults'" data-pane="faults" class="editor-stack"><h2>{{tr('故障注入','Fault injection')}}</h2>
 <p class="subtle" v-if="!faults.length">{{tr('当前无故障。可指定某颗卫星、地面站或单条物理链路的通信中断时段。','No outages scheduled. Set a communication outage for a satellite, ground station or physical link.')}}</p>
 <DraftOutage v-for="(f,i) in faults" :key="f.key" :fault="f" :definition="definition" :nodes="nodes" @remove="faults.splice(i,1)"/>
 <div class="toolbar"><button type="button" @click="addFault">＋ {{tr('添加通信故障','Add outage')}}</button><button type="button" @click="pane='requests'">{{tr('填写拍摄请求','Configure requests')}} →</button></div></div>
 <div v-show="pane==='requests'" data-pane="requests" class="editor-stack"><div class="section-title"><h2>{{tr('拍摄请求','Imaging requests')}}</h2>
 <button type="button" @click="addRequest" :disabled="requests.length>=1000">＋ {{tr('添加请求','Add request')}}</button></div>
-<p class="subtle">{{tr('原图大小按选中的相机规格计算。地面站通过通信星座接入。','Image size follows the selected camera. Ground stations connect through relay satellites.')}}</p>
+<p class="subtle">{{tr('原图大小按选中的相机规格计算。指令发往目标遥感星；配有射频终端的卫星可向地面站直接回传。','Image size follows the selected camera. Commands go to the selected imaging satellite. RF-equipped satellites can downlink directly.')}}</p>
 <div class="toolbar"><select v-model="selected" :aria-label="tr('编辑请求','Request to edit')"><option v-for="(r,i) in requests" :key="r.key" :value="i">{{r.id}}</option></select>
 <button v-if="requests.length>1" type="button" @click="removeRequest">{{tr('移除请求','Remove request')}}</button></div>
 <div class="fields"><label>{{tr('请求编号','Request ID')}}<input required v-model.trim="active.id"></label>

@@ -11,6 +11,34 @@ class GroundTarget(Contract):
     lon_deg: Annotated[FiniteFloat, Field(ge=-180, le=180)]
 
 
+LonLat = tuple[Annotated[float, Field(strict=True, ge=-180, le=180)],
+               Annotated[float, Field(strict=True, ge=-90, le=90)]]
+
+
+class Point(Contract):
+    type: Literal["Point"]
+    coordinates: LonLat
+
+
+class LineString(Contract):
+    type: Literal["LineString"]
+    coordinates: Annotated[tuple[LonLat, ...], Field(min_length=2)]
+
+
+class Polygon(Contract):
+    type: Literal["Polygon"]
+    coordinates: Annotated[tuple[Annotated[tuple[LonLat, ...], Field(min_length=4)], ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def closed(self):
+        if any(ring[0] != ring[-1] for ring in self.coordinates):
+            raise ValueError("Polygon 的每个环必须首尾闭合")
+        return self
+
+
+PhotoGeometry = Annotated[Point | LineString | Polygon, Field(discriminator="type")]
+
+
 class GroundRegion(Contract):
     """A latitude/longitude rectangle. West > east crosses the antimeridian."""
     name: Identifier
@@ -164,6 +192,9 @@ class PhotoCommand(Contract):
 
 class PhotoRequest(PhotoCommand):
     """Unassigned request. Omitting latest_capture_s fixes the exposure time."""
+    capture_s: Annotated[FiniteFloat, Field(ge=0)]
+    geometry: PhotoGeometry | None = None
+    width_m: Annotated[FiniteFloat, Field(gt=0)] | None = None
     latest_capture_s: Annotated[FiniteFloat, Field(gt=0)] | None = None
     imaging_candidates: tuple[Identifier, ...] | None = None
     compute_candidates: tuple[Identifier, ...] | None = None
@@ -171,13 +202,20 @@ class PhotoRequest(PhotoCommand):
     @model_validator(mode="before")
     @classmethod
     def target_pointing(cls, value):
-        if isinstance(value, dict) and value.get("target") is not None and "yaw_pitch_roll_deg" not in value:
+        if (isinstance(value, dict) and "yaw_pitch_roll_deg" not in value
+                and (value.get("target") is not None or value.get("geometry") is not None)):
             # The scheduler solves the actual command attitude for each candidate camera.
             return dict(value, yaw_pitch_roll_deg=(0, 0, 0))
         return value
 
     @model_validator(mode="after")
     def check_window(self):
+        if self.capture_s == 0 and not self.latest_capture_s:
+            raise ValueError("拍摄时刻应晚于任务上注，起始为 0 时需指定拍摄窗口终点")
+        if self.geometry is not None and (self.target is not None or any(self.yaw_pitch_roll_deg)):
+            raise ValueError("geometry 由调度器求解姿态，不能同时指定 target 或手动指向")
+        if self.width_m is not None and not isinstance(self.geometry, LineString):
+            raise ValueError("width_m 只适用于 LineString")
         if self.latest_capture_s is not None and self.latest_capture_s < self.capture_s:
             raise ValueError("latest_capture_s precedes capture_s")
         if self.compute_candidates is not None and self.processing != "remote":

@@ -18,19 +18,23 @@ const energy=energyEditor(p.energyDefaults,throughputChoices)
 const supply=computed(()=>energy.supply(devices.value))
 const estimate=computed(()=>energy.estimate(devices.value))
 function energyPayload(){
-  const fleet=p.shells.find(s=>s.kind==='compute')
-  if(!fleet||!p.enabled.compute)return null
-  const ids=new Set(members(fleet))
-  const overrides=Object.entries(fleet.overrides).filter(([id])=>ids.has(id))
-  const invalid=[['',fleet.devices] as const,...overrides].find(([,list])=>!energy.valid(list))
-  if(invalid){
-    chosen.value='compute'
-    unit.value=invalid[0]
-    throw Error((unit.value||tr('计算星模板','Compute template'))+' · '+
-      tr('请检查设备功率、供电参数和电量范围','Check device power, supply and charge settings'))
+  type SupplyMap=Record<string,ReturnType<typeof energy.payload>>
+  const by_kind:SupplyMap={},satellites:SupplyMap={}
+  for(const fleet of p.shells){
+    if(!p.enabled[fleet.kind])continue
+    const ids=new Set(members(fleet))
+    const overrides=Object.entries(fleet.overrides).filter(([id])=>ids.has(id))
+    const invalid=[['',fleet.devices] as const,...overrides].find(([,list])=>!energy.valid(list))
+    if(invalid){
+      chosen.value=fleet.kind
+      unit.value=invalid[0]
+      throw Error((unit.value||family(fleet.kind)+tr('卫星模板',' satellite template'))+' · '+
+        tr('请检查设备功率、拍摄持续时间、供电参数和电量范围','Check device power, capture duration, supply and charge settings'))
+    }
+    by_kind[fleet.kind]=energy.payload(fleet.devices)
+    for(const [id,list] of overrides)satellites[id]=energy.payload(list)
   }
-  const satellites=Object.fromEntries(overrides.map(([id,list])=>[id,energy.payload(list)]))
-  return {...energy.payload(fleet.devices),satellites}
+  return {by_kind,satellites}
 }
 defineExpose({energyPayload})
 watch(chosen,()=>{if(!(install.value in p.catalog))install.value='camera'})
@@ -51,7 +55,7 @@ function setRoofline(device:Device,key:keyof FastRoofline,event:Event){
 function editUnit(){
   const cloned=copy(shell.value.devices)
   shell.value.overrides[unit.value]=cloned
-  if(chosen.value==='compute')energy.clone(shell.value.devices,shell.value.overrides[unit.value])
+  energy.clone(shell.value.devices,shell.value.overrides[unit.value])
   shell.value.overrides[unit.value].forEach((device,i)=>{
     const choice=throughputChoices.get(shell.value.devices[i])
     if(choice) throughputChoices.set(device,choice)
@@ -68,7 +72,7 @@ function add(){
   while(devices.value.some(d=>d.id===prefix+'-'+index))index++
   item.id=prefix+'-'+index;devices.value.push(item)
 }
-function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
+function watts(d:Device,key:'electrical_power_w'|'idle_power_w'|'heat_w',e:Event){
   const v=(e.target as HTMLInputElement).value;d[key]=v===''?null:Number(v)
 }
 </script>
@@ -89,13 +93,29 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
 <fieldset class="plain editor-stack" :disabled="!!unit&&!shell.overrides[unit]">
 <div class="equipment" v-for="(d,i) in devices" :key="i"><strong>{{deviceName(d.kind)}}</strong>
 <label>{{tr('设备编号','Device ID')}}<input v-model.trim="d.id" required></label>
-<label v-if="chosen==='compute'&&(d.kind==='cpu'||d.kind==='gpu')">{{tr('参考功率','Reference')}}
-  <output class="rated-power">{{energy.rating(d)}} W</output></label>
-<label v-else-if="chosen==='compute'&&(d.kind==='camera'||d.kind==='sar')">{{tr('常开功率（W）','Fixed load (W)')}}<input type="number" required min="0" step="any" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
+<label v-if="d.kind==='cpu'||d.kind==='gpu'">{{tr('工作功率（W）','Active load (W)')}}
+  <input type="number" min="0" step="any" :placeholder="String(energy.rating(d))" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
+<label v-else-if="!energy.isTerminal(d)">{{tr('常开功率（W）','Fixed load (W)')}}<input type="number" min="0" step="any" placeholder="0" :value="d.electrical_power_w" @input="watts(d,'electrical_power_w',$event)"></label>
 <span v-else aria-hidden="true"></span>
 <label>{{tr('产热（W）','Heat (W)')}}<input type="number" min="0" step="any" :placeholder="tr('未指定','Unset')" :value="d.heat_w" @input="watts(d,'heat_w',$event)"></label>
 <button type="button" @click="devices.splice(i,1)" :aria-label="tr('卸下','Remove')+' '+d.id">×</button>
-<div v-if="chosen==='compute'&&energy.isTerminal(d)" class="fields device-parameters">
+<div v-if="d.kind==='cpu'||d.kind==='gpu'" class="fields device-parameters">
+<label>{{tr('空闲功率（W）','Idle load (W)')}}<input type="number" min="0" :max="d.electrical_power_w??energy.rating(d)" step="any" :placeholder="tr('自动','Auto')" :value="d.idle_power_w" @input="watts(d,'idle_power_w',$event)"></label>
+</div>
+<div v-if="d.kind==='camera'||d.kind==='sar'" class="fields device-parameters">
+<label>{{tr('拍摄增量功率（W）','Extra capture power (W)')}}<input type="number" min="0" step="any" placeholder="0" :value="d.capture_extra_w" @input="d.capture_extra_w=Number(($event.target as HTMLInputElement).value)"></label>
+<label>{{tr('增量持续时间（秒）','Power pulse duration (s)')}}<input type="number" min="0" step="any" placeholder="0" :value="d.capture_duration_s" @input="d.capture_duration_s=Number(($event.target as HTMLInputElement).value)"></label>
+</div>
+<div v-if="d.kind==='laser' && chosen==='communication'" class="fields device-parameters">
+<label>{{tr('激光终端用途','Laser terminal assignment')}}<select :value="d.grid_port ?? ''"
+  @change="d.grid_port=($event.target as HTMLSelectElement).value || null">
+<option value="">{{tr('业务星接入','Mission satellite access')}}</option>
+<option value="forward">{{tr('Grid · 同轨前方','Grid · forward')}}</option>
+<option value="aft">{{tr('Grid · 同轨后方','Grid · aft')}}</option>
+<option value="left">{{tr('Grid · 左侧轨道面','Grid · left plane')}}</option>
+<option value="right">{{tr('Grid · 右侧轨道面','Grid · right plane')}}</option>
+</select></label></div>
+<div v-if="energy.isTerminal(d)" class="fields device-parameters">
 <label>{{d.kind==='laser'?'ISL':'GSL'}} {{tr('空闲功率','Idle')}} (W)
   <input type="number" required min="0" step="any" v-model.number="energy.terminal(d).idle_w"></label>
 <label>{{d.kind==='laser'?'ISL':'GSL'}} {{tr('忙碌功率','Active')}} (W)
@@ -136,13 +156,9 @@ function watts(d:Device,key:'electrical_power_w'|'heat_w',e:Event){
 </select></label>
 </div></div>
 <div class="toolbar"><select v-model="install" :aria-label="tr('可安装设备','Device to install')"><option v-for="(_,k) in catalog" :key="k" :value="k">{{deviceName(String(k))}}</option>
-<template v-if="chosen==='compute'">
 <option value="battery" :disabled="supply.battery">{{tr('电池','Battery')}}{{supply.battery?tr('（已安装）',' (installed)'):''}}</option>
 <option value="solar" :disabled="supply.solar">{{tr('太阳翼','Solar array')}}{{supply.solar?tr('（已安装）',' (installed)'):''}}</option>
-</template></select>
+</select>
 <button type="button" @click="add">＋ {{tr('安装设备','Install device')}}</button></div>
-<EnergyInputs v-if="chosen==='compute'" :s="supply" :estimate="estimate"/>
+<EnergyInputs :s="supply" :estimate="estimate"/>
 </fieldset></fieldset></template>
-<style scoped>
-.rated-power{display:block;padding:8px 0;color:var(--ink);font-weight:600;white-space:nowrap}
-</style>

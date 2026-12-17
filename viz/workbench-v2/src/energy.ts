@@ -11,6 +11,7 @@ type Settings = {
 export type EnergyDefaults = {
   config:Settings; ratings:Record<string,number>
   host_aux_per_gpu_w:number; host_cpu_per_gpu_w:number
+  host_storage_per_gpu_w:number; host_switch_per_gpu_w:number
 }
 export type Supply = {
   platform_w:number; initial_soc:number; reserve_soc:number; solar_efficiency:number
@@ -51,13 +52,16 @@ export function energyEditor(defaults:EnergyDefaults, choices:WeakMap<Device,Thr
     const s=supply(devices)
     let watts=Number(s.platform_w), cards=0
     for (const d of devices) {
-      if (d.kind==='cpu'||d.kind==='gpu') watts+=rating(d)
       if (d.kind==='gpu') cards++
-      if (isTerminal(d)) watts+=Number(terminal(d).active_w)
-      if (d.kind==='camera'||d.kind==='sar') watts+=Number(d.electrical_power_w??0)
+      if (d.kind==='cpu'||d.kind==='gpu') watts+=d.electrical_power_w??rating(d)
+      else if (isTerminal(d)) watts+=Number(terminal(d).active_w)
+      else watts+=Number(d.electrical_power_w??0)+Number(d.capture_extra_w??0)
     }
     const hasCPU=devices.some(d=>d.kind==='cpu')
-    const host=cards*(defaults.host_aux_per_gpu_w+(hasCPU?0:defaults.host_cpu_per_gpu_w))
+    const metered=(kind:string)=>devices.some(d=>d.kind===kind&&d.electrical_power_w!=null)
+    const host=cards*(defaults.host_aux_per_gpu_w+(hasCPU?0:defaults.host_cpu_per_gpu_w)
+      -(metered('storage')?defaults.host_storage_per_gpu_w:0)
+      -(metered('switch')?defaults.host_switch_per_gpu_w:0))
     watts+=host
     const flux=1361*(s.solar_efficiency/100)*cfg.pv_efficiency*cfg.load_efficiency
     return {watts,host,capacity:2500*Math.max(1,cards),area:flux>0?Math.ceil(100*watts/flux)/100:0}
@@ -70,8 +74,12 @@ export function energyEditor(defaults:EnergyDefaults, choices:WeakMap<Device,Thr
       &&(!s.battery||((s.capacity_wh===''||range(s.capacity_wh,1e-6,1e12))
         &&range(s.reserve_soc,0,100)&&range(s.initial_soc,s.reserve_soc,100)))
       &&(!s.solar||((s.area_m2===''||range(s.area_m2))&&range(s.solar_efficiency,1e-6,100)))
-      &&devices.every(d=>isTerminal(d)?range(terminal(d).idle_w)&&range(terminal(d).active_w,terminal(d).idle_w)
-        :d.kind==='camera'||d.kind==='sar'?range(d.electrical_power_w):true)
+      &&devices.every(d=>{
+        if(isTerminal(d))return range(terminal(d).idle_w)&&range(terminal(d).active_w,terminal(d).idle_w)
+        if(d.electrical_power_w!=null&&!range(d.electrical_power_w))return false
+        if(d.kind==='cpu'||d.kind==='gpu')return d.idle_power_w==null||range(d.idle_power_w,0,d.electrical_power_w??rating(d))
+        return range(d.capture_extra_w??0)&&range(d.capture_duration_s??0)&&(!d.capture_extra_w||!!d.capture_duration_s)
+      })
   }
   function payload(devices:Device[]) {
     const s=supply(devices)

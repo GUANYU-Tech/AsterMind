@@ -1,0 +1,34 @@
+{
+  "scenario": "local",
+  "requests": [
+    {
+      "id": "shanghai-point",
+      "name": "上海点目标",
+      "geometry": {"type": "Point", "coordinates": [121.47, 31.23]},
+      "start_time": "2026-05-01T00:01:12Z",
+      "end_time": "2026-05-01T00:02:30Z"
+    },
+    {
+      "id": "shanghai-line",
+      "name": "沿线拍摄",
+      "geometry": {"type": "LineString", "coordinates": [[120.70, 30.80], [121.85, 31.15]]},
+      "width_m": 4000,
+      "capture_s": 70,
+      "latest_capture_s": 150,
+      "processing": "compress"
+    },
+    {
+      "id": "hangzhou-area",
+      "name": "杭州区域覆盖实验",
+      "product": "Flexible Tasking",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[119.65, 29.95], [120.75, 29.95], [120.75, 30.65], [119.65, 30.65], [119.65, 29.95]]]
+      },
+      "ground_station": "Shanghai-RX",
+      "capture_s": 65,
+      "latest_capture_s": 145,
+      "delivery_deadline_s": 175
+    }
+  ]
+}

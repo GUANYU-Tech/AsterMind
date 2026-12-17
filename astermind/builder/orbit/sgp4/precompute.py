@@ -21,10 +21,11 @@ def generate(
     bundle_sink,
     compact=False,
     file_hashes=None,
+    window_only=False,
 ):
     from astermind.builder.orbit.trace import write_orbit_trace
     from astermind.builder.orbit.sgp4.frames import compute_sgp4_sun_positions_itrs
-    from astermind.builder.orbit.sgp4.trace import _geometry_partition, _limit_worker, _merge_sample_windows, _sgp4_trace_payload, _state_partition, _uniform_step
+    from astermind.builder.orbit.sgp4.trace import _geometry_partition, _merge_sample_windows, _sgp4_trace_payload, _state_partition, _uniform_step
 
     per_time = len(bundle.satellites) * max(1, len(ground)) + len(pairs)
     size = max(
@@ -43,7 +44,6 @@ def generate(
         ProcessPoolExecutor(
             max_workers=workers,
             mp_context=multiprocessing.get_context("spawn"),
-            initializer=_limit_worker,
         )
         if workers > 1
         else None
@@ -97,7 +97,7 @@ def generate(
             count = min(workers, max(1, len(pairs) + len(ground)))
             # Only one job evaluates sunlight; all others evaluate disjoint links.
             jobs = [
-                (earth, ground[i::count], pairs[i::count], sun, i == 0)
+                (earth, () if window_only else ground[i::count], () if window_only else pairs[i::count], sun, i == 0)
                 for i in range(count)
             ]
             pieces = (
@@ -139,6 +139,9 @@ def generate(
                     )
                 ),
             )
+            if window_only:
+                from .geometry import sampled_ground_windows, sampled_isl_windows
+                isl_windows = sampled_isl_windows(earth, part_times, pairs)
             timings["candidate_geometry_s"] = (
                 timings.get("candidate_geometry_s", 0.0) + perf_counter() - start
             )
@@ -146,6 +149,9 @@ def generate(
             payload = _sgp4_trace_payload(
                 bundle, propagation, earth, geometry, paper, warnings, True
             )
+            if window_only:
+                payload["isl_windows"] = isl_windows
+                payload["sgl_windows"] = sampled_ground_windows(earth, part_times, ground)
             if first is None:
                 first = payload
             ephemeris.extend(
